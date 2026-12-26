@@ -1,6 +1,7 @@
 {
   "name": "agent-memory",
   "version": "0.5.0",
+  "license": "MIT",
   "description": "One shared markdown memory home for pi, Claude Code, Codex, opencode, and Antigravity — install, audit, and migrate wiring",
   "repository": {
     "type": "git",
@@ -11,9 +12,13 @@
     "url": "https://github.com/plaah/agent-memory/issues"
   },
   "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
   "files": [
     "dist",
     "assets",
+    "LICENSE",
     "README.md",
     "SKILL.md"
   ],
