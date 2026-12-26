@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFil
 import { join, dirname } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
+import { memoryHomeFor } from "../src/core/paths.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -305,7 +306,7 @@ test("pi parity: global memory injection, recall, search, scope=global write/lis
 	// /memory bootstrap initializes project dir + /memory audit checks both + /memory distill proposes stubs
 	const cmd = ext.commands.get("memory");
 	await cmd.handler("bootstrap", { cwd: "/proj-new", ui });
-	const projDir = join(dir, "projects", "-proj-new", "memory");
+	const projDir = memoryHomeFor("/proj-new");
 	assert.equal(existsSync(join(projDir, "NOW.md")), true);
 	assert.equal(existsSync(join(projDir, "MEMORY.md")), true);
 
