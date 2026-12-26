@@ -13,7 +13,7 @@ Give every coding agent you use one shared, persistent project memory. **pi**, *
 ## Requirements
 
 - **Node.js >= 20** and **git**
-- **macOS or Linux** (Windows is not supported)
+- **macOS, Linux, or Windows**
 - Do not run under `sudo` — everything installs into `$HOME`.
 
 ## Quickstart
@@ -49,7 +49,9 @@ The pi extension registers the `memory` tool (`list`/`read`/`write`/`append`), i
 
 ```sh
 git clone https://github.com/plaah/agent-memory.git
-cd agent-memory && ./install.sh
+cd agent-memory && ./install.sh       # macOS / Linux
+# or on Windows (PowerShell):
+.\install.ps1
 ```
 
 Wires every detected harness and runs `doctor`. Pass `--harnesses=claude-code,codex` to select specific ones.

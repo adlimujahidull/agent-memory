@@ -11,7 +11,7 @@ export function nodeBin() {
         for (const dir of (process.env.PATH ?? "").split(delimiter)) {
             if (!isAbsolute(dir))
                 continue;
-            const candidate = join(dir, "node");
+            const candidate = join(dir, process.platform === "win32" ? "node.exe" : "node");
             try {
                 if (realpathSync(candidate) === real)
                     return candidate;

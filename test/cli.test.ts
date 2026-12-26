@@ -11,7 +11,7 @@ import { globalMemoryHome, memoryHomeFor } from "../src/core/paths.ts";
 const CLI = join(import.meta.dirname, "..", "src", "cli.ts");
 const DIST_CLI = join(import.meta.dirname, "..", "dist", "cli.js");
 function envFor(root: string) {
-	return { ...process.env, AGENT_MEMORY_HOME: root, HOME: root };
+	return { ...process.env, AGENT_MEMORY_HOME: root, HOME: root, USERPROFILE: root };
 }
 function seedMemory(root: string, modified = "2026-01-01") {
 	const dir = join(root, "projects", "-p", "memory");
@@ -60,7 +60,7 @@ test("session-start ignores a stale/divergent PWD (no PWD fallback)", () => {
 	assert.equal(r.stdout.trim(), "", "PWD was used as a cwd fallback");
 });
 
-test("session-start is fail-open on an unreadable memory home: exit 0, empty stdout and stderr", () => {
+test("session-start is fail-open on an unreadable memory home: exit 0, empty stdout and stderr", { skip: process.platform === "win32" }, () => {
 	const root = mkdtempSync(join(tmpdir(), "hm-cli-"));
 	const dir = seedMemory(root);
 	chmodSync(dir, 0o000);
@@ -425,7 +425,7 @@ test("dist/cli.js init --bootstrap scaffolds MEMORY.md and NOW.md in the project
 	const workdir = join(home, "repo");
 	mkdirSync(workdir, { recursive: true });
 	const root = join(home, ".agent-memory");
-	const env = { ...process.env, HOME: home, AGENT_MEMORY_HOME: root };
+	const env = { ...process.env, HOME: home, USERPROFILE: home, AGENT_MEMORY_HOME: root };
 
 	const res = spawnSync(process.execPath, [DIST_CLI, "init", "--harnesses=claude-code", "--yes", "--bootstrap"], {
 		cwd: workdir,
@@ -1237,4 +1237,26 @@ test("remember: create, append, kebab normalization, --scope=global, auditDir 0 
 	assert.equal(help.status, 0);
 	assert.match(help.stdout, /\bnow\b/);
 	assert.match(help.stdout, /\bremember\b/);
+});
+
+test("universal --home=<path> flag sets AGENT_MEMORY_HOME before or after the subcommand", () => {
+	const root = mkdtempSync(join(tmpdir(), "hm-cli-homeflag-"));
+	seedMemory(root, new Date().toISOString().slice(0, 10));
+	const cleanEnv: NodeJS.ProcessEnv = { ...process.env, CLAUDE_PROJECT_DIR: "/p" };
+	delete cleanEnv.AGENT_MEMORY_HOME;
+
+	// --home= before subcommand
+	const before = spawnSync(process.execPath, [CLI, `--home=${root}`, "session-start"], { env: cleanEnv, encoding: "utf-8" });
+	assert.equal(before.status, 0, before.stderr);
+	assert.ok(before.stdout.includes("Memory ("), `expected memory report:\n${before.stdout}`);
+	assert.ok(before.stdout.includes(root), `expected root in report:\n${before.stdout}`);
+
+	// --home= after subcommand (overrides a wrong AGENT_MEMORY_HOME)
+	const after = spawnSync(process.execPath, [CLI, "session-start", `--home=${root}`], {
+		env: { ...cleanEnv, AGENT_MEMORY_HOME: join(root, "wrong") },
+		encoding: "utf-8",
+	});
+	assert.equal(after.status, 0, after.stderr);
+	assert.ok(after.stdout.includes("Memory ("), `expected memory report:\n${after.stdout}`);
+	assert.ok(after.stdout.includes(root), `expected root in report:\n${after.stdout}`);
 });

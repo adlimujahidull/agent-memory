@@ -16,7 +16,7 @@ function t() {
 	mkdirSync(join(home, ".codex"), { recursive: true });
 	mkdirSync(join(home, ".config", "opencode"), { recursive: true });
 	const root = join(home, ".agent-memory");
-	const env = { ...process.env, HOME: home, AGENT_MEMORY_HOME: root };
+	const env = { ...process.env, HOME: home, USERPROFILE: home, AGENT_MEMORY_HOME: root };
 	return { home, root, env };
 }
 
@@ -56,7 +56,7 @@ test("doctor: no memory home is a WARNING, not an error (exit 0)", () => {
 	assert.ok(r.stdout.includes("no memory home for this directory"), `expected warning, got: ${r.stdout}`);
 });
 
-test("doctor: existing-but-unreadable memory home is a PROBLEM (exit 1)", () => {
+test("doctor: existing-but-unreadable memory home is a PROBLEM (exit 1)", { skip: process.platform === "win32" }, () => {
 	const { env } = t();
 	const init = initAll(env);
 	assert.equal(init.status, 0, `init failed: ${init.stderr}`);
@@ -81,7 +81,7 @@ test("doctor: broken settings-hook → exit 1 with failing check named settings-
 		hooks: { SessionStart: { hooks: { command: string }[] }[] };
 	};
 	settings.hooks.SessionStart = settings.hooks.SessionStart.filter(
-		(g) => !g.hooks.some((h) => h.command.includes('bin/cli.js" session-start')),
+		(g) => !g.hooks.some((h) => /bin[/\\]cli\.js".*session-start/.test(h.command)),
 	);
 	writeFileSync(p, JSON.stringify(settings, null, 2) + "\n", "utf-8");
 
@@ -334,7 +334,7 @@ test("doctor: audits global/memory when present and factors problems into health
 	assert.ok(bad.stdout.includes("orphan.md"));
 });
 
-test("doctor: unreadable global/memory is a PROBLEM (exit 1)", () => {
+test("doctor: unreadable global/memory is a PROBLEM (exit 1)", { skip: process.platform === "win32" }, () => {
 	const { root, env } = t();
 	assert.equal(initAll(env).status, 0);
 	seedMemory(root, process.cwd());

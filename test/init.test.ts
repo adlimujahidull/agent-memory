@@ -6,9 +6,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nodeBin } from "../src/core/nodebin.ts";
 import { canonicalProjectDir, slug } from "../src/core/paths.ts";
+import { commandString } from "../src/harnesses/claude-code.ts";
 
 /** Spawn the BUILT CLI (dist), never src — copyBin must run in a real dist context. */
 const CLI = join(import.meta.dirname, "..", "dist", "cli.js");
+const CODEX_HOOK = process.platform === "win32" ? "session-start-codex.cmd" : "session-start-codex.sh";
 
 function t() {
 	const home = mkdtempSync(join(tmpdir(), "hm-init-"));
@@ -17,7 +19,7 @@ function t() {
 	mkdirSync(join(home, ".codex"), { recursive: true });
 	mkdirSync(join(home, ".config", "opencode"), { recursive: true });
 	const root = join(home, ".agent-memory");
-	const env = { ...process.env, HOME: home, AGENT_MEMORY_HOME: root };
+	const env = { ...process.env, HOME: home, USERPROFILE: home, AGENT_MEMORY_HOME: root };
 	return { home, root, env };
 }
 
@@ -47,13 +49,13 @@ test("init wires all three harnesses + bin + manifest, idempotently", () => {
 
 	// claude-code
 	const settings = JSON.parse(readFileSync(join(home, ".claude", "settings.json"), "utf-8")) as { hooks: { SessionStart: { hooks: { command: string }[] }[] } };
-	assert.ok(settings.hooks.SessionStart.some((g) => g.hooks.some((h) => h.command.includes('bin/cli.js" session-start'))));
+	assert.ok(settings.hooks.SessionStart.some((g) => g.hooks.some((h) => /bin[/\\]cli\.js".*session-start/.test(h.command))));
 	assert.ok(existsSync(join(home, ".claude", "commands", "memory-audit.md")));
 	assert.ok(readFileSync(join(home, ".claude", "CLAUDE.md"), "utf-8").includes("<!-- BEGIN agent-memory -->"));
 
 	// codex
-	assert.ok(readFileSync(join(home, ".codex", "hooks.json"), "utf-8").includes("session-start-codex.sh"));
-	assert.ok(existsSync(join(root, "bin", "session-start-codex.sh")));
+	assert.ok(readFileSync(join(home, ".codex", "hooks.json"), "utf-8").includes(CODEX_HOOK));
+	assert.ok(existsSync(join(root, "bin", CODEX_HOOK)));
 	const agentsMd = readFileSync(join(home, ".codex", "AGENTS.md"), "utf-8");
 	assert.ok(agentsMd.includes("# BEGIN agent-memory"));
 	assert.ok(existsSync(join(home, ".codex", "prompts", "memory.md")));
@@ -88,18 +90,16 @@ test("init --print emits snippets, writes nothing, exits 0", () => {
 	assert.equal(existsSync(join(root, "install-manifest.json")), false);
 });
 
-test("init --print emits the EXACT commandString (env-baked) for a custom root", () => {
+test("init --print emits the EXACT commandString (--home=-baked) for a custom root", () => {
 	const home = mkdtempSync(join(tmpdir(), "hm-init-"));
 	mkdirSync(join(home, ".claude"), { recursive: true });
 	const customRoot = join(home, "custom-mem");
-	const env = { ...process.env, HOME: home, AGENT_MEMORY_HOME: customRoot };
+	const env = { ...process.env, HOME: home, USERPROFILE: home, AGENT_MEMORY_HOME: customRoot };
 	const r = spawnSync(process.execPath, [CLI, "init", "--harnesses=claude-code", "--print"], { env, encoding: "utf-8" });
 	assert.equal(r.status, 0, `print mode failed: ${r.stderr}`);
-	// The printed command must be the single-source-of-truth commandString —
-	// env-baked, not the stale no-env shape. It appears inside the printed
-	// JSON snippet, so quotes are JSON-escaped.
+	// The printed command must be the single-source-of-truth commandString.
 	assert.ok(
-		r.stdout.includes(`AGENT_MEMORY_HOME=\\"${customRoot}\\" \\"${nodeBin()}\\" \\"${join(customRoot, "bin", "cli.js")}\\" session-start`),
+		r.stdout.includes(JSON.stringify(commandString(customRoot))),
 		`--print output does not contain commandString(customRoot):\n${r.stdout}`,
 	);
 });
@@ -116,32 +116,37 @@ test("AGENT_MEMORY_HOME=<custom>: codex wrapper embeds the absolute root + baked
 	const home = mkdtempSync(join(tmpdir(), "hm-init-"));
 	mkdirSync(join(home, ".codex"), { recursive: true });
 	const customRoot = join(home, "custom-mem");
-	const env = { ...process.env, HOME: home, AGENT_MEMORY_HOME: customRoot };
+	const env = { ...process.env, HOME: home, USERPROFILE: home, AGENT_MEMORY_HOME: customRoot };
 	const r = spawnSync(process.execPath, [CLI, "init", "--harnesses=codex", "--yes"], { env, encoding: "utf-8" });
 	assert.equal(r.status, 0, `init failed: ${r.stderr}`);
 
-	const wrapper = readFileSync(join(customRoot, "bin", "session-start-codex.sh"), "utf-8");
+	const wrapperPath = join(customRoot, "bin", CODEX_HOOK);
+	const wrapper = readFileSync(wrapperPath, "utf-8");
 	assert.ok(!wrapper.includes("__HARNESS_MEMORY_ROOT__"), "placeholder not rendered");
-	assert.ok(wrapper.includes(`AGENT_MEMORY_HOME="${customRoot}"`),
-		`wrapper does not bake AGENT_MEMORY_HOME:\n${wrapper}`);
-	assert.ok(wrapper.includes(`exec "${nodeBin()}" "${join(customRoot, "bin", "cli.js")}" session-start-codex`),
-		`wrapper does not embed the custom absolute root + node binary:\n${wrapper}`);
+	if (process.platform === "win32") {
+		assert.ok(wrapper.includes(`"${nodeBin()}" "${join(customRoot, "bin", "cli.js")}" --home="${customRoot}" session-start-codex`),
+			`wrapper does not embed the custom absolute root + node binary:\n${wrapper}`);
+	} else {
+		assert.ok(wrapper.includes(`AGENT_MEMORY_HOME="${customRoot}"`),
+			`wrapper does not bake AGENT_MEMORY_HOME:\n${wrapper}`);
+		assert.ok(wrapper.includes(`exec "${nodeBin()}" "${join(customRoot, "bin", "cli.js")}" session-start-codex`),
+			`wrapper does not embed the custom absolute root + node binary:\n${wrapper}`);
+	}
 
-	// Seed the memory home for cwd /p under the CUSTOM root, then invoke the
-	// wired wrapper WITHOUT AGENT_MEMORY_HOME in its environment — the baked
-	// env + absolute path must be enough to inject (the CLI resolves the home
-	// from AGENT_MEMORY_HOME at runtime; without baking, this was a silent
-	// empty-output no-op).
-	const memDir = join(customRoot, "projects", "-p", "memory");
+	// Seed the memory home for cwd under the CUSTOM root, then invoke the
+	// wired wrapper WITHOUT AGENT_MEMORY_HOME in its environment.
+	const projDir = join(home, "proj-codex");
+	mkdirSync(projDir, { recursive: true });
+	const memDir = join(customRoot, "projects", slug(canonicalProjectDir(projDir)), "memory");
 	mkdirSync(memDir, { recursive: true });
 	const today = new Date().toISOString().slice(0, 10);
 	writeFileSync(join(memDir, "MEMORY.md"), "# Memory\n\n- [NOW.md](NOW.md)\n", "utf-8");
 	writeFileSync(join(memDir, "NOW.md"), `---\nmetadata:\n  modified: ${today}\n---\n\n# NOW\n`, "utf-8");
-	const hook = spawnSync("sh", [join(customRoot, "bin", "session-start-codex.sh")], {
-		env: { ...process.env, HOME: home },
-		input: JSON.stringify({ cwd: "/p" }),
-		encoding: "utf-8",
-	});
+	const cleanEnv = { ...process.env, HOME: home, USERPROFILE: home };
+	delete cleanEnv.AGENT_MEMORY_HOME;
+	const hook = process.platform === "win32"
+		? spawnSync("cmd.exe", ["/c", wrapperPath], { env: cleanEnv, input: JSON.stringify({ cwd: projDir }), encoding: "utf-8" })
+		: spawnSync("sh", [wrapperPath], { env: cleanEnv, input: JSON.stringify({ cwd: projDir }), encoding: "utf-8" });
 	assert.equal(hook.status, 0, `wrapper failed without the env var: ${hook.stderr}`);
 	const parsed = JSON.parse(hook.stdout) as { hookSpecificOutput?: { hookEventName?: string; additionalContext?: string } };
 	assert.equal(parsed.hookSpecificOutput?.hookEventName, "SessionStart");
@@ -151,35 +156,34 @@ test("AGENT_MEMORY_HOME=<custom>: codex wrapper embeds the absolute root + baked
 		`injected context does not reference the CUSTOM root:\n${hook.stdout}`);
 });
 
-test("AGENT_MEMORY_HOME=<custom>: claude-code hook command bakes the env and injects WITHOUT the env var", () => {
+test("AGENT_MEMORY_HOME=<custom>: claude-code hook command bakes --home= and injects WITHOUT the env var", () => {
 	const home = mkdtempSync(join(tmpdir(), "hm-init-"));
 	mkdirSync(join(home, ".claude"), { recursive: true });
 	const customRoot = join(home, "custom-mem");
-	const env = { ...process.env, HOME: home, AGENT_MEMORY_HOME: customRoot };
+	const env = { ...process.env, HOME: home, USERPROFILE: home, AGENT_MEMORY_HOME: customRoot };
 	const r = spawnSync(process.execPath, [CLI, "init", "--harnesses=claude-code", "--yes"], { env, encoding: "utf-8" });
 	assert.equal(r.status, 0, `init failed: ${r.stderr}`);
 
-	// The wired command must carry the env baked at install time.
+	// The wired command must carry --home= and nodeBin() baked at install time.
 	const settings = JSON.parse(readFileSync(join(home, ".claude", "settings.json"), "utf-8")) as {
 		hooks?: { SessionStart?: Array<{ hooks?: Array<{ command?: string }> }> };
 	};
-	const cmd = settings.hooks?.SessionStart?.flatMap((g) => g.hooks ?? []).map((h) => h.command ?? "").find((c) => c.includes('bin/cli.js" session-start'));
+	const cmd = settings.hooks?.SessionStart?.flatMap((g) => g.hooks ?? []).map((h) => h.command ?? "").find((c) => /bin[/\\]cli\.js".*session-start/.test(c));
 	assert.ok(cmd, "session-start hook not wired");
-	assert.ok(cmd.includes(`AGENT_MEMORY_HOME="${customRoot}"`), `command does not bake the env: ${cmd}`);
+	assert.ok(cmd.includes(`--home="${customRoot}"`), `command does not bake --home=: ${cmd}`);
 	assert.ok(cmd.includes(`"${nodeBin()}"`), `command does not bake the node binary: ${cmd}`);
 
-	// Invoke the EXACT wired command via sh -c WITHOUT AGENT_MEMORY_HOME in the
-	// environment (claude session-start prints the plain report text).
+	// Invoke the EXACT wired command WITHOUT AGENT_MEMORY_HOME in the environment.
 	const projDir = join(home, "proj");
-	const memDir = join(customRoot, "projects", projDir.replace(/[^a-zA-Z0-9]/g, "-"), "memory");
+	mkdirSync(projDir, { recursive: true });
+	const memDir = join(customRoot, "projects", slug(canonicalProjectDir(projDir)), "memory");
 	mkdirSync(memDir, { recursive: true });
 	const today = new Date().toISOString().slice(0, 10);
 	writeFileSync(join(memDir, "MEMORY.md"), "# Memory\n\n- [NOW.md](NOW.md)\n", "utf-8");
 	writeFileSync(join(memDir, "NOW.md"), `---\nmetadata:\n  modified: ${today}\n---\n\n# NOW\n`, "utf-8");
-	const hook = spawnSync("sh", ["-c", cmd], {
-		env: { ...process.env, HOME: home, CLAUDE_PROJECT_DIR: projDir },
-		encoding: "utf-8",
-	});
+	const cleanEnv = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_PROJECT_DIR: projDir };
+	delete cleanEnv.AGENT_MEMORY_HOME;
+	const hook = spawnSync(cmd, { shell: true, env: cleanEnv, encoding: "utf-8" });
 	assert.equal(hook.status, 0, `hook failed without the env var: ${hook.stderr}`);
 	assert.ok(hook.stdout.trim().length > 0, "hook stdout is EMPTY (silent no-op injection)");
 	assert.ok(hook.stdout.includes("Memory ("), `hook stdout lacks the report header:\n${hook.stdout}`);
@@ -210,7 +214,7 @@ test("opencode-plugin smoke: the CLI audit subcommand the plugin spawns exits 0 
 	writeFileSync(join(memDir, "NOW.md"), `---\nmetadata:\n  modified: ${today}\n---\n\n# NOW\n`, "utf-8");
 	writeFileSync(join(memDir, "notes.md"), `---\nmetadata:\n  modified: ${today}\n  tags:\n    - type/project\n---\n\nnotes\n`, "utf-8");
 
-	const r = spawnSync(process.execPath, [CLI, "audit", memDir], { env: { ...process.env, HOME: home }, encoding: "utf-8" });
+	const r = spawnSync(process.execPath, [CLI, "audit", memDir], { env: { ...process.env, HOME: home, USERPROFILE: home }, encoding: "utf-8" });
 	assert.equal(r.status, 0, `audit probe failed (exit ${r.status}): ${r.stdout}\n${r.stderr}`);
 	assert.ok(r.stdout.includes("all healthy"), `expected healthy report, got: ${r.stdout}`);
 });
@@ -230,7 +234,7 @@ test("init --print with a seeded legacy home PREVIEWS the migration and writes n
 	mkdirSync(legacyMem, { recursive: true });
 	writeFileSync(join(legacyMem, "MEMORY.md"), "# legacy\n", "utf-8");
 	const root = join(home, ".agent-memory");
-	const env = { ...process.env, HOME: home, AGENT_MEMORY_HOME: root };
+	const env = { ...process.env, HOME: home, USERPROFILE: home, AGENT_MEMORY_HOME: root };
 	const before = snapshot(home);
 
 	const r = spawnSync(process.execPath, [CLI, "init", "--print"], { env, encoding: "utf-8" });
@@ -265,7 +269,7 @@ test("init with a CORRUPT manifest aborts before moving any legacy home (no side
 	const root = join(home, ".agent-memory");
 	mkdirSync(root, { recursive: true });
 	writeFileSync(join(root, "install-manifest.json"), "{ not valid json", "utf-8");
-	const env = { ...process.env, HOME: home, AGENT_MEMORY_HOME: root };
+	const env = { ...process.env, HOME: home, USERPROFILE: home, AGENT_MEMORY_HOME: root };
 	const before = snapshot(home);
 
 	const r = spawnSync(process.execPath, [CLI, "init", "--harnesses=claude-code", "--yes"], { env, encoding: "utf-8" });
@@ -301,7 +305,7 @@ test("init refuses an AGENT_MEMORY_HOME containing $, backticks, or double quote
 	mkdirSync(join(home, ".claude"), { recursive: true });
 	for (const bad of ['mem"root', "mem$HOME", "mem`root`"]) {
 		const root = join(home, bad);
-		const env = { ...process.env, HOME: home, AGENT_MEMORY_HOME: root };
+		const env = { ...process.env, HOME: home, USERPROFILE: home, AGENT_MEMORY_HOME: root };
 		const r = spawnSync(process.execPath, [CLI, "init", "--harnesses=claude-code", "--yes"], { env, encoding: "utf-8" });
 		assert.notEqual(r.status, 0, `unsafe root accepted: ${bad}`);
 		assert.ok(r.stderr.includes("unsafe"), `no unsafe-root error for ${bad}: ${r.stderr}`);
@@ -309,11 +313,12 @@ test("init refuses an AGENT_MEMORY_HOME containing $, backticks, or double quote
 	}
 });
 
-test("init refuses an AGENT_MEMORY_HOME containing a backslash or a control character", () => {
+test("init refuses an AGENT_MEMORY_HOME containing a backslash (POSIX) or a control character", () => {
 	const home = mkdtempSync(join(tmpdir(), "hm-init-"));
 	mkdirSync(join(home, ".claude"), { recursive: true });
-	for (const bad of ["mem\\root", "mem\x01root", "mem\nroot"]) {
-		const env = { ...process.env, HOME: home, AGENT_MEMORY_HOME: join(home, bad) };
+	const cases = process.platform === "win32" ? ["mem\x01root", "mem\nroot"] : ["mem\\root", "mem\x01root", "mem\nroot"];
+	for (const bad of cases) {
+		const env = { ...process.env, HOME: home, USERPROFILE: home, AGENT_MEMORY_HOME: join(home, bad) };
 		const r = spawnSync(process.execPath, [CLI, "init", "--harnesses=claude-code", "--yes"], { env, encoding: "utf-8" });
 		assert.notEqual(r.status, 0, `unsafe root accepted: ${JSON.stringify(bad)}`);
 		assert.ok(r.stderr.includes("unsafe"), `no unsafe-root error for ${JSON.stringify(bad)}: ${r.stderr}`);

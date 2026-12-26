@@ -10,8 +10,8 @@ import { backupOnce, isFreshRender, strayMemoryPaths, strayPathsCheck, readRequi
 const HARNESS_KEY = "codex";
 /** Marker sets: the current agent-memory tag plus the legacy harness-memory alias. */
 const MD_MARKERS = markerSet("hash");
-/** Substring identifying our session-start hook entry (and used to dedupe). */
-const HOOK_SIGNATURE = "session-start-codex.sh";
+/** Pattern identifying our session-start hook entry (matches .sh and .cmd). */
+const HOOK_SIGNATURE = /session-start-codex\.(?:sh|cmd)/;
 /** Old hand-wired block markers we adopt over. */
 const LEGACY_MARKERS = [markers("claude-memory hook", "hash")];
 /** Path of today's throwaway hook script referenced by the legacy wiring. */
@@ -40,7 +40,7 @@ function promptPath() {
     return join(codexDir(), "prompts", "memory.md");
 }
 function hookScriptPath(root) {
-    return join(root, "bin", "session-start-codex.sh");
+    return join(root, "bin", process.platform === "win32" ? "session-start-codex.cmd" : "session-start-codex.sh");
 }
 /**
  * Render the hook wrapper from the committed template at install time: the
@@ -54,12 +54,15 @@ function hookSource(root) {
     return readFileSync(assetScriptPath(), "utf-8") + root;
 }
 function renderHookScript(root) {
+    if (process.platform === "win32") {
+        return `@echo off\r\n"${nodeBin()}" "${join(root, "bin", "cli.js")}" --home="${root}" session-start-codex\r\n`;
+    }
     const body = readFileSync(assetScriptPath(), "utf-8")
         .replaceAll("__AGENT_MEMORY_ROOT__", root)
         .replaceAll("__NODE_BIN__", nodeBin());
     return stampRendered(body, "#", hookSource(root));
 }
-const isOurHook = (h) => !!h.command?.includes(HOOK_SIGNATURE);
+const isOurHook = (h) => typeof h.command === "string" && HOOK_SIGNATURE.test(h.command);
 /**
  * Put `ours` in place of the first hook of ours (null: drop it) and drop any
  * duplicates; other hooks and the group's matcher stay. Groups emptied by us go.
@@ -84,7 +87,7 @@ function ourHookIndex(groups) {
     return null;
 }
 /** Our old [[hooks.SessionStart]] entry inside a config.toml marked block. */
-const OUR_TOML_ENTRY = /^[ \t]*\[\[hooks\.SessionStart\]\][ \t]*\n[^\n]*session-start-codex\.sh[^\n]*(\n|$)/m;
+const OUR_TOML_ENTRY = /^[ \t]*\[\[hooks\.SessionStart\]\][ \t]*\n[^\n]*session-start-codex\.(?:sh|cmd)[^\n]*(\n|$)/m;
 /**
  * Port of today's ~/.codex/prompts/memory.md audit slash command, with the CLI
  * path swapped to the installed agent-memory CLI (node binary baked in). The
@@ -251,7 +254,8 @@ export function install(o) {
         const scriptBackup = backupOnce(ctx, script, "file");
         mkdirSync(join(ctx.root, "bin"), { recursive: true });
         atomicWriteFileSync(script, renderHookScript(ctx.root));
-        chmodSync(script, 0o755);
+        if (process.platform !== "win32")
+            chmodSync(script, 0o755);
         recordFile(ctx, script, scriptBackup);
         // 2. hooks.json entry, then migrate any old config.toml wiring off
         // (hooks.json first: invalid JSON aborts before config.toml changes)
@@ -337,7 +341,9 @@ export function checks(o) {
     {
         const p = hookScriptPath(o.root);
         const text = readText(p);
-        const ok = text !== null && isFreshRender(text, hookSource(o.root));
+        const ok = text !== null && (process.platform === "win32"
+            ? text.includes(`"${join(o.root, "bin", "cli.js")}" --home="${o.root}" session-start-codex`)
+            : isFreshRender(text, hookSource(o.root)));
         out.push({ name: "codex-hook", ok, detail: text === null ? `${p} missing` : ok ? undefined : `${p} stale, re-run init` });
     }
     // codex-config: our hooks.json entry present, old config.toml block gone

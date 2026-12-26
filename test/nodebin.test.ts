@@ -16,16 +16,18 @@ function withPath<T>(path: string, fn: () => T): T {
 	}
 }
 
+const NODE_NAME = process.platform === "win32" ? "node.exe" : "node";
+
 test("nodeBin prefers a PATH entry that resolves to the running node (survives version-dir removal)", () => {
 	const dir = mkdtempSync(join(tmpdir(), "hm-nodebin-"));
-	symlinkSync(process.execPath, join(dir, "node"));
-	assert.equal(withPath(dir + delimiter + "/usr/bin", nodeBin), join(dir, "node"));
+	symlinkSync(process.execPath, join(dir, NODE_NAME));
+	assert.equal(withPath(dir + delimiter + "/usr/bin", nodeBin), join(dir, NODE_NAME));
 });
 
 test("nodeBin falls back to process.execPath when no PATH entry matches", () => {
 	const empty = mkdtempSync(join(tmpdir(), "hm-nodebin-"));
 	const other = mkdtempSync(join(tmpdir(), "hm-nodebin-"));
-	writeFileSync(join(other, "node"), "#!/bin/sh\n", { mode: 0o755 }); // a different "node"
+	writeFileSync(join(other, NODE_NAME), "#!/bin/sh\n", { mode: 0o755 }); // a different "node"
 	assert.equal(withPath([empty, other].join(delimiter), nodeBin), process.execPath);
 });
 
@@ -37,7 +39,7 @@ test("doctor flags a Claude Code hook whose baked node binary no longer exists",
 	const home = mkdtempSync(join(tmpdir(), "hm-nodebin-doc-"));
 	mkdirSync(join(home, ".claude"), { recursive: true });
 	const root = join(home, ".agent-memory");
-	const env = { ...process.env, HOME: home, AGENT_MEMORY_HOME: root };
+	const env = { ...process.env, HOME: home, USERPROFILE: home, AGENT_MEMORY_HOME: root };
 	const CLI = join(import.meta.dirname, "..", "dist", "cli.js");
 	assert.equal(spawnSync(process.execPath, [CLI, "init", "--harnesses=claude-code", "--yes"], { env, encoding: "utf-8" }).status, 0);
 	const settings = join(home, ".claude", "settings.json");

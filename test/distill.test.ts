@@ -261,13 +261,15 @@ test("collectLessonCandidates and buildDistillPlan fail open on missing/unreadab
 	assert.ok(!stubs[0].markdown.includes("- **Command**:"));
 	assert.ok(!stubs[0].markdown.includes("## Observed tail"));
 
-	// Unreadable directory fails open to []
-	chmodSync(locked, 0o000);
-	try {
-		assert.deepEqual(collectLessonCandidates(locked), []);
-		assert.deepEqual(buildDistillPlan(locked), []);
-	} finally {
-		chmodSync(locked, 0o755);
+	// Unreadable directory fails open to [] (POSIX chmod 000)
+	if (process.platform !== "win32") {
+		chmodSync(locked, 0o000);
+		try {
+			assert.deepEqual(collectLessonCandidates(locked), []);
+			assert.deepEqual(buildDistillPlan(locked), []);
+		} finally {
+			chmodSync(locked, 0o755);
+		}
 	}
 });
 

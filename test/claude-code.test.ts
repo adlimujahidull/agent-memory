@@ -8,13 +8,18 @@ import { install, remove, checks, detect, commandsIn, commandString } from "../s
 import { slug } from "../src/core/paths.ts";
 import { nodeBin } from "../src/core/nodebin.ts";
 
+const ORIG_USERPROFILE = process.env.USERPROFILE;
 function t() {
 	const root = mkdtempSync(join(tmpdir(), "hm-cc-"));
 	const prev = process.env.HOME;
 	process.env.HOME = root;
+	process.env.USERPROFILE = root;
 	return { root, prev };
 }
-function restore(prev: string | undefined) { if (prev === undefined) delete process.env.HOME; else process.env.HOME = prev; }
+function restore(prev: string | undefined) {
+	if (prev === undefined) delete process.env.HOME; else process.env.HOME = prev;
+	if (ORIG_USERPROFILE === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = ORIG_USERPROFILE;
+}
 
 test("detect requires ~/.claude", () => {
 	const { root, prev } = t();
@@ -32,7 +37,7 @@ test("install wires settings hook + command file + CLAUDE.md block, idempotently
 	const r1 = install({ root: join(root, ".agent-memory") });
 	assert.ok(r1.lines.length > 0);
 	const s1 = JSON.parse(readFileSync(settings, "utf-8"));
-	assert.ok(commandsIn(s1.hooks.SessionStart).some((c: string) => c.includes('.agent-memory/bin/cli.js" session-start')));
+	assert.ok(commandsIn(s1.hooks.SessionStart).some((c: string) => c.includes(join(".agent-memory", "bin", "cli.js")) && c.includes("session-start")));
 	assert.ok(existsSync(join(root, ".claude", "commands", "memory-audit.md")));
 	const claudeMd = readFileSync(join(root, ".claude", "CLAUDE.md"), "utf-8");
 	assert.ok(claudeMd.includes("<!-- BEGIN agent-memory -->"));
@@ -54,7 +59,7 @@ test("install adopts over legacy pi cli.ts hook entries", () => {
 	const s = JSON.parse(readFileSync(settings, "utf-8"));
 	const all = commandsIn(JSON.parse(readFileSync(settings, "utf-8")).hooks.SessionStart).join("\n");
 	assert.ok(!all.includes("extensions/memory/cli.ts"));
-	assert.ok(all.includes('.agent-memory/bin/cli.js" session-start'));
+	assert.ok(all.includes(join(".agent-memory", "bin", "cli.js")) && all.includes("session-start"));
 	restore(prev);
 });
 
@@ -124,7 +129,7 @@ test("install preserves string/null/hooks-less group entries verbatim", () => {
 	assert.ok(ss.includes("just-a-string"));
 	assert.ok(ss.includes(null));
 	assert.deepEqual(ss.find((g: { matcher?: string } | null) => g && g.matcher === "x"), { matcher: "x" });
-	assert.ok(commandsIn(ss).some((c: string) => c.includes('.agent-memory/bin/cli.js" session-start')));
+	assert.ok(commandsIn(ss).some((c: string) => c.includes(join(".agent-memory", "bin", "cli.js")) && c.includes("session-start")));
 	assert.ok(!JSON.stringify(ss).includes("extensions/memory/cli.ts"));
 	restore(prev);
 });
@@ -178,15 +183,15 @@ test("re-init REPLACES a stale old-shape (no-env) hook command with the current 
 	] } }, null, 2));
 	install({ root: memRoot });
 	const s = JSON.parse(readFileSync(settings, "utf-8"));
-	const cmds = commandsIn(s.hooks.SessionStart).filter((c: string) => c.includes('bin/cli.js" session-start'));
+	const cmds = commandsIn(s.hooks.SessionStart).filter((c: string) => /bin[/\\]cli\.js".*session-start/.test(c));
 	assert.equal(cmds.length, 1, `expected exactly one of our entries, got ${cmds.length}: ${JSON.stringify(cmds)}`);
-	assert.equal(cmds[0], `AGENT_MEMORY_HOME="${memRoot}" "${nodeBin()}" "${join(memRoot, "bin", "cli.js")}" session-start`);
+	assert.equal(cmds[0], `"${nodeBin()}" "${join(memRoot, "bin", "cli.js")}" --home="${memRoot}" session-start`);
 	// the user hook in the shared group survives, in the same group position
 	assert.deepEqual(s.hooks.SessionStart[0].hooks[0], { type: "command", command: "echo hi" });
 	// idempotent: a second init does not add or duplicate anything
 	install({ root: memRoot });
 	const s2 = JSON.parse(readFileSync(settings, "utf-8"));
-	assert.equal(commandsIn(s2.hooks.SessionStart).filter((c: string) => c.includes('bin/cli.js" session-start')).length, 1);
+	assert.equal(commandsIn(s2.hooks.SessionStart).filter((c: string) => /bin[/\\]cli\.js".*session-start/.test(c)).length, 1);
 	restore(prev);
 });
 
@@ -201,9 +206,9 @@ test("re-init with a DIFFERENT AGENT_MEMORY_HOME re-bakes the wired command to t
 	// Re-init with the home moved to root B (same hook signature, different cmd).
 	install({ root: rootB });
 	const s = JSON.parse(readFileSync(settings, "utf-8"));
-	const cmds = commandsIn(s.hooks.SessionStart).filter((c: string) => c.includes('bin/cli.js" session-start'));
+	const cmds = commandsIn(s.hooks.SessionStart).filter((c: string) => /bin[/\\]cli\.js".*session-start/.test(c));
 	assert.equal(cmds.length, 1, `expected exactly one of our entries, got ${cmds.length}: ${JSON.stringify(cmds)}`);
-	assert.equal(cmds[0], `AGENT_MEMORY_HOME="${rootB}" "${nodeBin()}" "${join(rootB, "bin", "cli.js")}" session-start`);
+	assert.equal(cmds[0], `"${nodeBin()}" "${join(rootB, "bin", "cli.js")}" --home="${rootB}" session-start`);
 	assert.ok(!JSON.stringify(s.hooks).includes(rootA), "stale root-A command survived the re-init");
 	restore(prev);
 });
@@ -364,13 +369,13 @@ test("init wires PostToolUse + SessionEnd hook entries; re-init is idempotent; r
 	const settingsPath = join(root, ".claude", "settings.json");
 	const hooks1 = JSON.parse(readFileSync(settingsPath, "utf-8")).hooks;
 	// match against PARSED command strings (JSON.stringify escapes the quote in the signature)
-	const post = commandsIn(hooks1.PostToolUse).find((c: string) => c.includes('bin/cli.js" capture'));
+	const post = commandsIn(hooks1.PostToolUse).find((c: string) => /bin[/\\]cli\.js".*capture/.test(c));
 	assert.ok(post, "no PostToolUse capture entry wired");
 	assert.equal(hooks1.PostToolUse[0].matcher, "Bash");
-	const end = commandsIn(hooks1.SessionEnd).find((c: string) => c.includes('bin/cli.js" handoff'));
+	const end = commandsIn(hooks1.SessionEnd).find((c: string) => /bin[/\\]cli\.js".*handoff/.test(c));
 	assert.ok(end, "no SessionEnd handoff entry wired");
-	// both commands bake AGENT_MEMORY_HOME + the node binary, mirroring commandString()
-	assert.ok(post.includes(`AGENT_MEMORY_HOME="${memRoot}"`));
+	// both commands bake --home= + the node binary, mirroring commandString()
+	assert.ok(post.includes(`--home="${memRoot}"`));
 	assert.ok(post.includes(`"${nodeBin()}"`));
 	// re-init → still exactly one capture entry
 	install({ root: memRoot });
@@ -415,9 +420,9 @@ test("re-init with a different root re-bakes capture/handoff commands exactly on
 	install({ root: rootB });
 	const hooks = JSON.parse(readFileSync(settingsPath, "utf-8")).hooks;
 	for (const [key, sig] of [["PostToolUse", "capture"], ["SessionEnd", "handoff"]] as const) {
-		const cmds = commandsIn(hooks[key]).filter((c: string) => c.includes(`bin/cli.js" ${sig}`));
+		const cmds = commandsIn(hooks[key]).filter((c: string) => new RegExp(`bin[/\\\\]cli\\.js".*\\b${sig}`).test(c));
 		assert.equal(cmds.length, 1, `${key}: expected exactly one ${sig} entry`);
-		assert.ok(cmds[0].includes(`AGENT_MEMORY_HOME="${rootB}"`), `${key} command not re-baked to the new root`);
+		assert.ok(cmds[0].includes(`--home="${rootB}"`), `${key} command not re-baked to the new root`);
 		assert.ok(!JSON.stringify(hooks[key]).includes(rootA), `${key}: stale root-A command survived`);
 	}
 	restore(prev);
@@ -435,11 +440,11 @@ test("e2e: the WIRED PostToolUse/SessionEnd commands actually capture + hand off
 	const cwd = join(root, "proj");
 	mkdirSync(join(memRoot, "projects", slug(cwd), "memory"), { recursive: true });
 	const hooks = JSON.parse(readFileSync(join(root, ".claude", "settings.json"), "utf-8")).hooks;
-	const captureCmd = commandsIn(hooks.PostToolUse).find((c: string) => c.includes('bin/cli.js" capture'));
-	const handoffCmd = commandsIn(hooks.SessionEnd).find((c: string) => c.includes('bin/cli.js" handoff'));
+	const captureCmd = commandsIn(hooks.PostToolUse).find((c: string) => /bin[/\\]cli\.js".*capture/.test(c));
+	const handoffCmd = commandsIn(hooks.SessionEnd).find((c: string) => /bin[/\\]cli\.js".*handoff/.test(c));
 	assert.ok(captureCmd && handoffCmd, "capture/handoff commands not wired");
 	const run = (cmd: string, input: string) =>
-		spawnSync("sh", ["-c", cmd], { input, encoding: "utf-8", timeout: 10_000 });
+		spawnSync(cmd, { shell: true, input, encoding: "utf-8", timeout: 10_000 });
 
 	// PostToolUse: failing-Bash payload → scratchpad entry.
 	const payload = JSON.stringify({
@@ -458,5 +463,29 @@ test("e2e: the WIRED PostToolUse/SessionEnd commands actually capture + hand off
 	assert.equal(rh.status, 0, `wired handoff command failed: ${rh.stderr}`);
 	const handoffs = readdirSync(join(memRoot, "projects", slug(cwd), "memory", "handoffs"));
 	assert.equal(handoffs.length, 1, `expected one handoff file, got: ${JSON.stringify(handoffs)}`);
+	restore(prev);
+});
+
+test("checks recognize legacy AGENT_MEMORY_HOME= format and flag missing node binary in both formats", () => {
+	const { root, prev } = t();
+	mkdirSync(join(root, ".claude"), { recursive: true });
+	const memRoot = join(root, ".agent-memory");
+	const settings = join(root, ".claude", "settings.json");
+	// Legacy format with valid node
+	const legacyValid = `AGENT_MEMORY_HOME="${memRoot}" "${nodeBin()}" "${join(memRoot, "bin", "cli.js")}" session-start`;
+	writeFileSync(settings, JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: legacyValid }] }] } }));
+	assert.equal(checks({ root: memRoot }).find((c) => c.name === "settings-hook")!.ok, true);
+	// Legacy format with missing node
+	const legacyMissing = `AGENT_MEMORY_HOME="${memRoot}" "/gone/node" "${join(memRoot, "bin", "cli.js")}" session-start`;
+	writeFileSync(settings, JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: legacyMissing }] }] } }));
+	const c1 = checks({ root: memRoot }).find((c) => c.name === "settings-hook")!;
+	assert.equal(c1.ok, false);
+	assert.match(c1.detail ?? "", /node binary \/gone\/node no longer exists/);
+	// New --home= format with missing node
+	const newMissing = `"/gone/node2" "${join(memRoot, "bin", "cli.js")}" --home="${memRoot}" session-start`;
+	writeFileSync(settings, JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: newMissing }] }] } }));
+	const c2 = checks({ root: memRoot }).find((c) => c.name === "settings-hook")!;
+	assert.equal(c2.ok, false);
+	assert.match(c2.detail ?? "", /node binary \/gone\/node2 no longer exists/);
 	restore(prev);
 });

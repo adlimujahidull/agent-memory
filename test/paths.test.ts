@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import {
   slug,
   homeRoot,
@@ -39,7 +39,7 @@ test("slug replaces every non-alphanumeric char", () => {
 test("homeRoot honors AGENT_MEMORY_HOME override", () => {
   const prev = process.env.AGENT_MEMORY_HOME;
   process.env.AGENT_MEMORY_HOME = "/tmp/amh";
-  assert.equal(homeRoot(), "/tmp/amh");
+  assert.equal(homeRoot(), resolve("/tmp/amh"));
   if (prev === undefined) delete process.env.AGENT_MEMORY_HOME; else process.env.AGENT_MEMORY_HOME = prev;
 });
 
@@ -49,23 +49,23 @@ test("homeRoot resolves a RELATIVE AGENT_MEMORY_HOME against the cwd (no per-cwd
   // A relative override must resolve to ONE absolute root — baking the raw
   // relative value wired per-cwd memory homes that never matched each other.
   const root = homeRoot();
-  assert.ok(root.startsWith(sep), `resolved root is not absolute: ${root}`);
+  assert.ok(isAbsolute(root), `resolved root is not absolute: ${root}`);
   assert.ok(root.endsWith(join("", "rel-mem")));
   // and it is stable regardless of where it is re-derived from
-  assert.equal(memoryHomeFor("/tmp/x"), join(root, "projects", "-tmp-x", "memory"));
+  assert.equal(memoryHomeFor("/tmp/x"), join(root, "projects", slug(resolve("/tmp/x")), "memory"));
   if (prev === undefined) delete process.env.AGENT_MEMORY_HOME; else process.env.AGENT_MEMORY_HOME = prev;
 });
 
 test("memoryHomeFor composes root/projects/slug/memory", () => {
   const prev = process.env.AGENT_MEMORY_HOME;
   process.env.AGENT_MEMORY_HOME = "/tmp/amh";
-  assert.equal(memoryHomeFor("/tmp/x"), "/tmp/amh/projects/-tmp-x/memory");
+  assert.equal(memoryHomeFor("/tmp/x"), join(resolve("/tmp/amh"), "projects", slug(resolve("/tmp/x")), "memory"));
   if (prev === undefined) delete process.env.AGENT_MEMORY_HOME; else process.env.AGENT_MEMORY_HOME = prev;
 });
 
 test("existingMemoryHomeFor returns null when missing, path when present", () => {
   const root = mkdtempSync(join(tmpdir(), "hm-"));
-  const dir = join(root, "projects", "-tmp-x", "memory");
+  const dir = join(root, "projects", slug(resolve("/tmp/x")), "memory");
   mkdirSync(dir, { recursive: true });
   const prev = process.env.AGENT_MEMORY_HOME;
   process.env.AGENT_MEMORY_HOME = root;
@@ -81,16 +81,22 @@ test("findLegacyHomes lists existing ~/.claude/projects/*/memory dirs", () => {
   mkdirSync(mem, { recursive: true });
   writeFileSync(join(mem, "MEMORY.md"), "# Index\n");
   const prev = process.env.HOME;
+  const prevProfile = process.env.USERPROFILE;
   process.env.HOME = root;
+  process.env.USERPROFILE = root;
   assert.deepEqual(findLegacyHomes(), [mem]);
   if (prev === undefined) delete process.env.HOME; else process.env.HOME = prev;
+  if (prevProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prevProfile;
 });
 
 test("legacyHomeFor mirrors the claude path convention", () => {
   const prev = process.env.HOME;
+  const prevProfile = process.env.USERPROFILE;
   process.env.HOME = "/tmp/h";
-  assert.equal(legacyHomeFor("/tmp/x"), "/tmp/h/.claude/projects/-tmp-x/memory");
+  process.env.USERPROFILE = "/tmp/h";
+  assert.equal(legacyHomeFor("/tmp/x"), join("/tmp/h", ".claude", "projects", "-tmp-x", "memory"));
   if (prev === undefined) delete process.env.HOME; else process.env.HOME = prev;
+  if (prevProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prevProfile;
 });
 
 test("canonicalProjectDir resolves non-existent paths, symlinks, subdirs, and git worktrees", () => {

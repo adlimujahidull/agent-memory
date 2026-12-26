@@ -125,9 +125,11 @@ function printPlan(names: string[], root: string): void {
 			console.log(`~/.claude/CLAUDE.md — upsert this marked block:`);
 			console.log(`${m.begin}\n${instructionText(root).trim()}\n${m.end}`);
 		} else if (name === "codex") {
-			console.log(`copy the hook wrapper → ${join(root, "bin", "session-start-codex.sh")} (chmod 755)`);
+			const hookName = process.platform === "win32" ? "session-start-codex.cmd" : "session-start-codex.sh";
+			const hookPath = join(root, "bin", hookName);
+			console.log(`copy the hook wrapper → ${hookPath}${process.platform === "win32" ? "" : " (chmod 755)"}`);
 			console.log(`~/.codex/hooks.json — add one SessionStart hook group (an old agent-memory block in config.toml is migrated off, foreign tables kept):`);
-			console.log(JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: join(root, "bin", "session-start-codex.sh") }] }] } }, null, 2));
+			console.log(JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: hookPath }] }] } }, null, 2));
 			console.log(`~/.codex/AGENTS.md — upsert the shared-instruction block (same text as claude-code, wrapped in #-comment markers)`);
 			console.log(`~/.codex/prompts/memory.md — write the /memory audit prompt (calls: "${nodeBin()}" "${join(root, "bin", "cli.js")}" audit)`);
 			console.log(`after install: approve the session-start hook once via /hooks in the codex TUI (trust-gated)`);
@@ -159,7 +161,8 @@ export async function runInit(opts: InitOpts): Promise<number> {
 	// 0. Refuse shell/TOML-unsafe home roots: the root is baked into quoted
 	// shell command strings and TOML basic strings; $, backticks, double
 	// quotes, backslashes and control characters would break (or execute!) in the wired hooks.
-	if (/[$`"\\\x00-\x1f\x7f]/.test(root)) {
+	const unsafe = process.platform === "win32" ? /[$`"\x00-\x1f\x7f]/ : /[$`"\\\x00-\x1f\x7f]/;
+	if (unsafe.test(root)) {
 		console.error(
 			`AGENT_MEMORY_HOME contains shell/TOML-unsafe characters ($, backtick, double quote, backslash, or control character): ${root} — refusing to install. Choose a plain path.`,
 		);

@@ -9,6 +9,7 @@
     "allowImportingTsExtensions": true,
     "rewriteRelativeImportExtensions": true,
     "noEmitOnError": true,
+    "newLine": "lf",
     "types": ["node"],
     "skipLibCheck": true
   },

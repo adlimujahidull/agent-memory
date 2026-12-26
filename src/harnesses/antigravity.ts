@@ -43,10 +43,10 @@ export interface Check {
 const HARNESS_KEY = "antigravity";
 const HOOK_KEY = "agent-memory";
 const MD_MARKERS = markerSet("html");
-const SESSION_START_SIG = 'bin/cli.js" session-start-antigravity';
-const PRE_INVOCATION_SIG = 'bin/cli.js" pre-invocation-antigravity';
-const CAPTURE_SIG = 'bin/cli.js" capture --harness=antigravity';
-const HANDOFF_SIG = 'bin/cli.js" handoff --harness=antigravity';
+const SESSION_START_SIG = /bin[/\\]cli\.js"(?:\s+--home="[^"]*")?\s+session-start-antigravity(?:\s|$)/;
+const PRE_INVOCATION_SIG = /bin[/\\]cli\.js"(?:\s+--home="[^"]*")?\s+pre-invocation-antigravity(?:\s|$)/;
+const CAPTURE_SIG = /bin[/\\]cli\.js"(?:\s+--home="[^"]*")?\s+capture --harness=antigravity(?:\s|$)/;
+const HANDOFF_SIG = /bin[/\\]cli\.js"(?:\s+--home="[^"]*")?\s+handoff --harness=antigravity(?:\s|$)/;
 
 export function detect(): boolean {
 	const gem = geminiDir();
@@ -75,7 +75,7 @@ function skillFilePath(): string {
 }
 
 function hookCommand(root: string, sub: string): string {
-	return `AGENT_MEMORY_HOME="${root}" "${nodeBin()}" "${join(root, "bin", "cli.js")}" ${sub}`;
+	return `"${nodeBin()}" "${join(root, "bin", "cli.js")}" --home="${root}" ${sub}`;
 }
 
 export function sessionStartCommand(root: string): string {
@@ -294,10 +294,10 @@ export function checks(o: { root: string }): Check[] {
 					const preCmds = flatCommands(entry?.PreInvocation);
 					const capCmds = groupedCommands(entry?.PostToolUse);
 					const stopCmds = flatCommands(entry?.Stop);
-					const hasSs = ssCmds.some((c) => c.includes(SESSION_START_SIG));
-					const hasPre = preCmds.some((c) => c.includes(PRE_INVOCATION_SIG));
-					const hasCap = capCmds.some((c) => c.includes(CAPTURE_SIG));
-					const hasStop = stopCmds.some((c) => c.includes(HANDOFF_SIG));
+					const hasSs = ssCmds.some((c) => SESSION_START_SIG.test(c));
+					const hasPre = preCmds.some((c) => PRE_INVOCATION_SIG.test(c));
+					const hasCap = capCmds.some((c) => CAPTURE_SIG.test(c));
+					const hasStop = stopCmds.some((c) => HANDOFF_SIG.test(c));
 					if (!entry || typeof entry !== "object") {
 						detail = `${HOOK_KEY} hook entry missing`;
 					} else if (!hasSs) {
@@ -309,8 +309,8 @@ export function checks(o: { root: string }): Check[] {
 					} else if (!hasStop) {
 						detail = "Stop handoff hook not wired";
 					} else {
-						const ssCmd = ssCmds.find((c) => c.includes(SESSION_START_SIG));
-						const node = ssCmd?.match(/^AGENT_MEMORY_HOME="[^"]*" "([^"]+)"/)?.[1];
+						const ssCmd = ssCmds.find((c) => SESSION_START_SIG.test(c));
+						const node = ssCmd?.match(/^(?:AGENT_MEMORY_HOME="[^"]*" )?"([^"]+)"/)?.[1];
 						if (node && !existsSync(node)) {
 							detail = `node binary ${node} no longer exists — re-run init`;
 						} else {

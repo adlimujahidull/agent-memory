@@ -5,23 +5,29 @@ import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
-import { install, remove, checks, detect } from "../src/harnesses/opencode.ts";
+import { install, remove, checks, detect, escapeJsString, renderPlugin } from "../src/harnesses/opencode.ts";
 import { slug } from "../src/core/paths.ts";
 import { nodeBin } from "../src/core/nodebin.ts";
 
+const ORIG_USERPROFILE = process.env.USERPROFILE;
 function t() {
 	const root = mkdtempSync(join(tmpdir(), "hm-opencode-"));
 	mkdirSync(join(root, ".config", "opencode"), { recursive: true });
 	const prev = process.env.HOME;
 	process.env.HOME = root;
+	process.env.USERPROFILE = root;
 	return { root, prev };
 }
-function restore(prev: string | undefined) { if (prev === undefined) delete process.env.HOME; else process.env.HOME = prev; }
+function restore(prev: string | undefined) {
+	if (prev === undefined) delete process.env.HOME; else process.env.HOME = prev;
+	if (ORIG_USERPROFILE === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = ORIG_USERPROFILE;
+}
 
 test("detect requires ~/.config/opencode", () => {
 	const root = mkdtempSync(join(tmpdir(), "hm-opencode-"));
 	const prev = process.env.HOME;
 	process.env.HOME = root;
+	process.env.USERPROFILE = root;
 	assert.equal(detect(), false);
 	mkdirSync(join(root, ".config", "opencode"), { recursive: true });
 	assert.equal(detect(), true);
@@ -40,10 +46,10 @@ test("install copies the plugin; it targets .agent-memory, not .claude/projects"
 	assert.ok(!text.includes(".claude/projects"));
 	// The node path is BAKED at install time: plugins run inside opencode's Bun
 	// process, so runtime nodeBin() there is the opencode binary itself.
-	assert.ok(text.includes(`execFileSync("${nodeBin()}"`), "node path not baked into the plugin");
+	assert.ok(text.includes(`execFileSync("${escapeJsString(nodeBin())}"`), "node path not baked into the plugin");
 	assert.ok(!text.includes("__NODE_BIN__"), "template placeholder leaked into the installed plugin");
 	// The memory root is baked too; AGENT_MEMORY_HOME stays only an override.
-	assert.ok(text.includes(`process.env.AGENT_MEMORY_HOME || "${join(root, ".agent-memory")}"`), "memory root not baked");
+	assert.ok(text.includes(`process.env.AGENT_MEMORY_HOME || "${escapeJsString(join(root, ".agent-memory"))}"`), "memory root not baked");
 	assert.ok(!text.includes("__AGENT_MEMORY_ROOT__"));
 	assert.match(text, /^\/\/ agent-memory-template: [0-9a-f]{16} /);
 	restore(prev);
@@ -170,6 +176,7 @@ async function loadPlugin(home: string) {
 	const prevHome = process.env.HOME;
 	const prevMem = process.env.AGENT_MEMORY_HOME;
 	process.env.HOME = home;
+	process.env.USERPROFILE = home;
 	process.env.AGENT_MEMORY_HOME = home;
 	try {
 		install({ root: join(home, ".agent-memory") });
@@ -325,9 +332,15 @@ test("opencode-plugin check ignores the node binary path", () => {
 	const p = join(root, ".config", "opencode", "plugins", "agent-memory.ts");
 	install({ root: r });
 	const text = readFileSync(p, "utf-8");
-	const body = text.replace(/^\/\/ agent-memory-template:.*\n/m, "").replaceAll(nodeBin(), "/other/node");
+	const body = text.replace(/^\/\/ agent-memory-template:.*\n/m, "").replaceAll(escapeJsString(nodeBin()), "/other/node");
 	const h = createHash("sha256").update(body).digest("hex").slice(0, 16);
 	writeFileSync(p, `// agent-memory-template: ${h} src=${text.match(/ src=([0-9a-f]{16}) /)![1]} (x)\n${body}`);
 	assert.equal(checks({ root: r }).find((c) => c.name === "opencode-plugin")!.ok, true);
 	restore(prev);
+});
+
+test("escapeJsString and renderPlugin escape Windows backslashes into valid JS string literals", () => {
+	assert.equal(escapeJsString("C:\\Users\\alice\\.agent-memory"), "C:\\\\Users\\\\alice\\\\.agent-memory");
+	const rendered = renderPlugin("C:\\Users\\alice\\.agent-memory");
+	assert.ok(rendered.includes('process.env.AGENT_MEMORY_HOME || "C:\\\\Users\\\\alice\\\\.agent-memory"'));
 });

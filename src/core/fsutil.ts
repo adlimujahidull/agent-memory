@@ -51,7 +51,7 @@ export function atomicWriteFileSync(path: string, data: string): void {
 		} finally {
 			closeSync(fd);
 		}
-		if (mode !== undefined) chmodSync(tmp, mode); // umask must not alter an existing file's mode
+		if (mode !== undefined && process.platform !== "win32") chmodSync(tmp, mode); // umask must not alter an existing file's mode
 		renameSync(tmp, real);
 		committed = true;
 	} finally {
