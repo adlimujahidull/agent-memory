@@ -1,14 +1,22 @@
 /** Retrieval ladder stage 1 (spec §11): zero-dep section-aware multi-term AND
- *  search over topic files, ranked by heading bonus + term occurrences.
+ *  search over topic files, ranked by BM25-lite + heading bonus + recency boost.
  *  Stage 2 (embeddings) only on the spec's trigger conditions. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { ageDays, parseModified } from "./audit.js";
 import { collectUniqueHits, topicFiles } from "./recall.js";
 const DEFAULT_LIMIT = 10;
 const MAX_LINE = 160;
 const HEADING_RE = /^#{1,6}\s+(.+)$/;
 const FENCE_RE = /^(?:```|~~~)/;
 const HEADING_MATCH_BONUS = 3;
+const BM25_K1 = 1.2;
+const BM25_B = 0.75;
+function recencyBoost(text, today) {
+    const mod = parseModified(text);
+    const age = mod ? ageDays(mod, today) : null;
+    return age === null ? 1 : 1 + 0.15 / (1 + Math.max(0, age) / 30);
+}
 function splitSections(text) {
     const sections = [];
     let current = { headingLine: "", lines: [] };
@@ -83,7 +91,11 @@ export function searchTopics(memoryDir, query, opts) {
         const limit = Math.max(0, opts?.limit ?? DEFAULT_LIMIT);
         if (limit === 0)
             return [];
-        const hits = [];
+        const today = new Date().toISOString().slice(0, 10);
+        const df = new Array(terms.length).fill(0);
+        const candidates = [];
+        let totalSections = 0;
+        let totalDl = 0;
         for (const name of topicFiles(memoryDir)) {
             let text;
             try {
@@ -92,30 +104,39 @@ export function searchTopics(memoryDir, query, opts) {
             catch {
                 continue;
             }
+            const recency = recencyBoost(text, today);
             for (const section of splitSections(text)) {
-                const sectionText = section.headingLine
-                    ? `${section.headingLine}\n${section.lines.join("\n")}`
-                    : section.lines.join("\n");
-                const sectionLower = sectionText.toLowerCase();
-                if (!terms.every((t) => sectionLower.includes(t)))
-                    continue;
-                const headingLower = (section.heading ?? "").toLowerCase();
-                let score = 0;
-                for (const t of terms) {
-                    score += countOccurrences(sectionLower, t);
-                    if (headingLower.includes(t))
-                        score += HEADING_MATCH_BONUS;
-                }
-                const hit = {
-                    file: name,
-                    line: pickSnippetLine(section, terms),
-                    score,
-                };
-                if (section.heading)
-                    hit.heading = section.heading;
-                hits.push(hit);
+                const sectionLower = (section.headingLine ? `${section.headingLine}\n${section.lines.join("\n")}` : section.lines.join("\n")).toLowerCase();
+                const dl = sectionLower.match(/\S+/g)?.length ?? 0;
+                totalSections++;
+                totalDl += dl;
+                const tfs = terms.map((t, i) => {
+                    const n = countOccurrences(sectionLower, t);
+                    if (n > 0)
+                        df[i]++;
+                    return n;
+                });
+                if (tfs.every((n) => n > 0))
+                    candidates.push({ file: name, section, tfs, dl, recency });
             }
         }
+        if (candidates.length === 0)
+            return [];
+        const avgdl = totalDl / totalSections || 1;
+        const idfs = df.map((d) => Math.log(1 + (totalSections - d + 0.5) / (d + 0.5)));
+        const hits = candidates.map(({ file, section, tfs, dl, recency }) => {
+            const headingLower = (section.heading ?? "").toLowerCase();
+            let score = 0;
+            for (let i = 0; i < terms.length; i++) {
+                const tf = tfs[i];
+                const satTf = (tf * (BM25_K1 + 1)) / (tf + BM25_K1 * (1 - BM25_B + (BM25_B * dl) / avgdl));
+                score += idfs[i] * (satTf + (headingLower.includes(terms[i]) ? HEADING_MATCH_BONUS : 0));
+            }
+            const hit = { file, line: pickSnippetLine(section, terms), score: score * recency };
+            if (section.heading)
+                hit.heading = section.heading;
+            return hit;
+        });
         hits.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
         return hits.slice(0, limit);
     }
