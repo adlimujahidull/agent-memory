@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -16,15 +16,7 @@ function safeRealpath(p: string): string {
 	}
 }
 
-/**
- * Resolve `cwd` to its canonical project root:
- * 1. Follow symlinks via `realpathSync` (falling back to `resolve` if missing).
- * 2. If inside a git repository (including a worktree or subdirectory), resolve
- *    to the repository's canonical root via `--git-common-dir` (or
- *    `--show-toplevel` when common-dir does not end in `.git`, e.g. submodules).
- */
-export function canonicalProjectDir(cwd: string): string {
-	const real = safeRealpath(cwd);
+function canonicalProjectDirViaGit(real: string): string {
 	const commonRes = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
 		cwd: real,
 		encoding: "utf-8",
@@ -45,6 +37,72 @@ export function canonicalProjectDir(cwd: string): string {
 		}
 	}
 	return real;
+}
+
+const GITDIR_LINE_RE = /^gitdir:\s*(.+?)\s*$/;
+
+/**
+ * Resolve `cwd` to its canonical project root:
+ * 1. Follow symlinks via `realpathSync` (falling back to `resolve` if missing).
+ * 2. If `GIT_DIR` is set in the environment, fall back to `git rev-parse`.
+ * 3. Otherwise walk up from `real` looking for `.git` in pure JS (zero subprocesses):
+ *    - `.git` directory → repo root (`safeRealpath(dir)`).
+ *    - `.git` file (`gitdir: <path>`) → resolve `<gitdir>/commondir`; if its
+ *      basename is `.git`, return `safeRealpath(dirname(common))` (worktrees),
+ *      otherwise return `safeRealpath(dir)` (submodules / separate-git-dir).
+ */
+export function canonicalProjectDir(cwd: string): string {
+	const real = safeRealpath(cwd);
+	if (process.env.GIT_DIR) {
+		return canonicalProjectDirViaGit(real);
+	}
+	try {
+		if (!statSync(real).isDirectory()) return real;
+	} catch {
+		return real;
+	}
+
+	let cur = real;
+	while (true) {
+		const dotGit = join(cur, ".git");
+		let st: ReturnType<typeof statSync> | null = null;
+		try {
+			st = statSync(dotGit);
+		} catch {
+			st = null;
+		}
+		if (st) {
+			if (st.isDirectory()) {
+				return safeRealpath(cur);
+			}
+			if (st.isFile()) {
+				try {
+					const firstLine = readFileSync(dotGit, "utf-8").split(/\r?\n/, 1)[0] ?? "";
+					const m = firstLine.match(GITDIR_LINE_RE);
+					if (m) {
+						const gitdir = resolve(cur, m[1]);
+						try {
+							const commonRaw = readFileSync(join(gitdir, "commondir"), "utf-8").trim();
+							if (commonRaw) {
+								const common = resolve(gitdir, commonRaw);
+								if (basename(common) === ".git") {
+									return safeRealpath(dirname(common));
+								}
+							}
+						} catch {
+							// No commondir (e.g. submodule or --separate-git-dir)
+						}
+						return safeRealpath(cur);
+					}
+				} catch {
+					// Unreadable .git file; fall through to walk up
+				}
+			}
+		}
+		const parent = dirname(cur);
+		if (parent === cur) return real;
+		cur = parent;
+	}
 }
 
 export function homeRoot(): string {
