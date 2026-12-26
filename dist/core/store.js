@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { parseModified } from "./audit.js";
 import { bootstrapMemoryHome } from "./bootstrap.js";
@@ -38,6 +38,19 @@ export function assertSafeFilename(file) {
         throw new Error("Invalid filename: must end with .md.");
     }
     return file;
+}
+const READ_SUBDIRS = new Set(["handoffs", "scratchpad"]);
+/** Validate a bare `<file>.md`, `handoffs/<file>.md`, or `scratchpad/<file>.md` read path. */
+export function assertSafeReadPath(file) {
+    if (typeof file !== "string" || !file || file.trim() !== file || /[\\\0]|^\s*\/|^[A-Za-z]:|\.\./.test(file)) {
+        throw new Error("Invalid read path (traversal or absolute path not allowed).");
+    }
+    const parts = file.split("/");
+    if (parts.length === 1)
+        return assertSafeFilename(parts[0]);
+    if (parts.length === 2 && READ_SUBDIRS.has(parts[0]))
+        return `${parts[0]}/${assertSafeFilename(parts[1])}`;
+    throw new Error("Invalid read path: expected a bare .md filename or handoffs/<file>.md / scratchpad/<file>.md.");
 }
 /** Resolve the target memory directory for a given scope. */
 export function resolveMemoryDir(cwd, scope = "project", opts) {
@@ -94,6 +107,23 @@ function upsertMemoryIndex(dir, file, indexLine) {
         }
         const output = `${nextLines.join("\n")}\n`;
         atomicWriteFileSync(indexPath, output);
+        return true;
+    });
+}
+function removeMemoryIndex(dir, file) {
+    const indexPath = join(dir, "MEMORY.md");
+    if (!existsSync(indexPath))
+        return false;
+    return withFileLock(indexPath, () => {
+        const lines = readIfExists(indexPath)?.split(/\r?\n/);
+        if (!lines)
+            return false;
+        const next = lines.filter((l) => !l.includes(`](${file})`));
+        if (next.length === lines.length)
+            return false;
+        while (next.length && next[next.length - 1] === "")
+            next.pop();
+        atomicWriteFileSync(indexPath, next.length ? `${next.join("\n")}\n` : "");
         return true;
     });
 }
@@ -204,17 +234,26 @@ export function listMemoryFiles(cwd, scope = "project", opts) {
         return null;
     return listMemoryFilesInDir(dir);
 }
-/** Read a memory file inside an already-resolved directory. */
+/** List `.md` filenames in `handoffs/` or `scratchpad/` (newest-first, fail-open). */
+export function listSubdirFiles(dir, sub) {
+    try {
+        return readdirSync(join(dir, sub)).filter((n) => n.endsWith(".md")).sort((a, b) => b.localeCompare(a));
+    }
+    catch {
+        return [];
+    }
+}
+/** Read a memory file (top-level, `handoffs/*.md`, or `scratchpad/*.md`) inside an already-resolved directory. */
 export function readMemoryFileInDir(dir, file) {
-    const safe = assertSafeFilename(file);
-    const content = readIfExists(join(dir, safe));
+    const safe = assertSafeReadPath(file);
+    const content = readIfExists(join(dir, ...safe.split("/")));
     if (content === null)
         return null;
     return { dir, file: safe, content };
 }
 /** Read a memory file for a workspace + scope. Returns null if memory home or file does not exist. */
 export function readMemoryFile(cwd, file, scope = "project", opts) {
-    const safe = assertSafeFilename(file);
+    const safe = assertSafeReadPath(file);
     const dir = resolveMemoryDir(cwd, scope, { create: false, resolver: opts?.resolver });
     if (!dir)
         return null;
@@ -327,4 +366,23 @@ export function appendMemoryFile(cwd, opts) {
         throw new Error(`Unable to resolve memory directory for scope '${scope}'.`);
     }
     return appendMemoryFileInDir(dir, opts);
+}
+function assertDeletable(file) {
+    const safe = assertSafeFilename(file);
+    if (safe === "MEMORY.md" || safe === "NOW.md")
+        throw new Error(`Cannot delete protected memory file '${safe}'.`);
+    return safe;
+}
+/** Delete a topic file in a resolved directory and strip its MEMORY.md pointer. */
+export function deleteMemoryFileInDir(dir, file, scope = "project") {
+    const safe = assertDeletable(file);
+    const filePath = join(dir, safe);
+    const deleted = existsSync(filePath) && withFileLock(filePath, () => (existsSync(filePath) ? (unlinkSync(filePath), true) : false));
+    return { dir, file: safe, scope, deleted, indexUpdated: removeMemoryIndex(dir, safe) };
+}
+/** Delete a topic file for a workspace + scope and remove its MEMORY.md pointer. */
+export function deleteMemoryFile(cwd, file, scope = "project", opts) {
+    const safe = assertDeletable(file);
+    const dir = resolveMemoryDir(cwd, scope, { create: false, resolver: opts?.resolver });
+    return dir ? deleteMemoryFileInDir(dir, safe, scope) : { dir: "", file: safe, scope, deleted: false, indexUpdated: false };
 }

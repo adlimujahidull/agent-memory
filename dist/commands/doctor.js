@@ -9,6 +9,7 @@ import * as antigravity from "../harnesses/antigravity.js";
 import * as claudeCode from "../harnesses/claude-code.js";
 import * as codex from "../harnesses/codex.js";
 import * as opencode from "../harnesses/opencode.js";
+import { checkMcp } from "../mcp/config.js";
 /** Read-only view over the adapters' detect + checks (doctor never installs). */
 const HARNESS_CHECKS = [
     { name: "claude-code", detect: claudeCode.detect, checks: claudeCode.checks },
@@ -88,7 +89,13 @@ export async function runDoctor(opts) {
     const globalAudit = globalDir ? auditHome(globalDir) : undefined;
     // 3. Wiring checks for every DETECTED harness (read-only over adapters).
     const root = homeRoot();
-    const checks = HARNESS_CHECKS.filter((a) => a.detect()).map((a) => ({ harness: a.name, checks: a.checks({ root }) }));
+    const checks = HARNESS_CHECKS.filter((a) => a.detect()).map((a) => {
+        const list = a.checks({ root });
+        const mcp = checkMcp(a.name, root);
+        if (mcp)
+            list.push(mcp);
+        return { harness: a.name, checks: list };
+    });
     const splitAlias = findSplitMemoryAlias(process.cwd());
     if (splitAlias) {
         checks.push({
@@ -184,6 +191,9 @@ export async function runStatus() {
     }
     for (const a of HARNESS_CHECKS.filter((x) => x.detect())) {
         const checks = a.checks({ root });
+        const mcp = checkMcp(a.name, root);
+        if (mcp)
+            checks.push(mcp);
         parts.push(`${a.name}: ${harnessStatus(a.name, checks)}`);
     }
     console.log(`mem ${healthy}✓ ${problems}⚠${parts.length > 0 ? ` · ${parts.join(" · ")}` : ""}`);

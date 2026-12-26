@@ -8,6 +8,7 @@ import {
   slug,
   homeRoot,
   canonicalProjectDir,
+  createPathResolver,
   memoryHomeFor,
   existingMemoryHomeFor,
   findSplitMemoryAlias,
@@ -285,5 +286,62 @@ test("canonicalProjectDir and memoryHomeFor handle nested git repos, separate-gi
     assert.equal(memoryHomeFor(wt), expected);
   } finally {
     if (prev === undefined) delete process.env.AGENT_MEMORY_HOME; else process.env.AGENT_MEMORY_HOME = prev;
+  }
+});
+
+test("pure-JS canonicalProjectDir resolves normal repo, subdir, worktree, submodule-style .git file, and non-git dir with zero git subprocesses", () => {
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), "hm-purejs-")));
+
+  // 1. Normal repo (.git directory) + deep subdir
+  const normalRepo = join(base, "normal-repo");
+  mkdirSync(join(normalRepo, ".git"), { recursive: true });
+  const normalSub = join(normalRepo, "packages", "core", "src");
+  mkdirSync(normalSub, { recursive: true });
+
+  // 2. Worktree (.git file with gitdir -> <main>/.git/worktrees/<wt> + commondir -> ../..)
+  const wtMeta = join(normalRepo, ".git", "worktrees", "wt-feature");
+  mkdirSync(wtMeta, { recursive: true });
+  writeFileSync(join(wtMeta, "commondir"), "../..\n");
+  const wtDir = join(base, "wt-feature");
+  const wtSub = join(wtDir, "apps", "web");
+  mkdirSync(wtSub, { recursive: true });
+  writeFileSync(join(wtDir, ".git"), `gitdir: ${wtMeta}\n`);
+
+  // 3. Submodule-style .git file inside normalRepo (gitdir -> ../.git/modules/submod, no commondir)
+  const submodGitDir = join(normalRepo, ".git", "modules", "submod");
+  mkdirSync(submodGitDir, { recursive: true });
+  const submodDir = join(normalRepo, "libs", "submod");
+  const submodSub = join(submodDir, "src");
+  mkdirSync(submodSub, { recursive: true });
+  writeFileSync(join(submodDir, ".git"), "gitdir: ../../.git/modules/submod\n");
+
+  // 4. Non-git directory
+  const nonGitDir = join(base, "plain-dir", "nested");
+  mkdirSync(nonGitDir, { recursive: true });
+
+  // Clear PATH to prove zero git subprocesses are spawned on the pure-JS hot path
+  const prevPath = process.env.PATH;
+  const prevGitDir = process.env.GIT_DIR;
+  process.env.PATH = "";
+  delete process.env.GIT_DIR;
+  try {
+    assert.equal(canonicalProjectDir(normalRepo), normalRepo);
+    assert.equal(canonicalProjectDir(normalSub), normalRepo);
+    assert.equal(canonicalProjectDir(wtDir), normalRepo);
+    assert.equal(canonicalProjectDir(wtSub), normalRepo);
+    assert.equal(canonicalProjectDir(submodDir), submodDir);
+    assert.equal(canonicalProjectDir(submodSub), submodDir);
+    assert.equal(canonicalProjectDir(nonGitDir), nonGitDir);
+
+    // createPathResolver works identically and caches results
+    const resolver = createPathResolver(30_000);
+    assert.equal(resolver.canonicalProjectDir(normalSub), normalRepo);
+    assert.equal(resolver.canonicalProjectDir(wtSub), normalRepo);
+    assert.equal(resolver.canonicalProjectDir(submodSub), submodDir);
+    resolver.clear();
+    assert.equal(resolver.canonicalProjectDir(normalSub), normalRepo);
+  } finally {
+    if (prevPath === undefined) delete process.env.PATH; else process.env.PATH = prevPath;
+    if (prevGitDir === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = prevGitDir;
   }
 });

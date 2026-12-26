@@ -1,335 +1,285 @@
-import { resolve } from "node:path";
-import { auditDir, renderReport } from "../core/audit.ts";
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { ageDays, auditDir, inactiveTopics, parseModified, parseType, renderReport, staleThreshold } from "../core/audit.ts";
 import { bootstrapMemoryHome } from "../core/bootstrap.ts";
-import { buildDistillPlan } from "../core/distill.ts";
+import { normalizeSignature, redact } from "../core/classify.ts";
+import { buildDistillPlan, consolidateLessons } from "../core/distill.ts";
 import { existingGlobalMemoryHome, globalMemoryHome, type PathResolver } from "../core/paths.ts";
+import { findRecallAcross } from "../core/recall.ts";
 import { searchTopicsAcross } from "../core/search.ts";
-import {
-	listMemoryFiles,
-	readMemoryContext,
-	readMemoryFile,
-	writeMemoryFile,
-	type MemoryScope,
-} from "../core/store.ts";
+import { appendMemoryFile, assertSafeFilename, deleteMemoryFile, listMemoryFilesInDir, listSubdirFiles, readMemoryContext, readMemoryFile, resolveMemoryDir, writeMemoryFile, type MemoryScope } from "../core/store.ts";
 
-export interface McpToolDefinition {
-	name: string;
-	description: string;
-	inputSchema: {
-		type: "object";
-		properties: Record<string, unknown>;
-		required?: string[];
-		additionalProperties?: boolean;
-	};
+export interface McpToolAnnotations { title: string; readOnlyHint: boolean; destructiveHint: boolean; idempotentHint: boolean; openWorldHint: boolean; }
+export interface McpToolDefinition { name: string; description: string; annotations: McpToolAnnotations; inputSchema: { type: "object"; properties: Record<string, unknown>; required?: string[]; additionalProperties?: boolean }; }
+export interface McpToolResult { content: { type: "text"; text: string }[]; isError?: boolean; }
+export interface McpCachedSearchHit { file: string; line: string; heading?: string; score: number; scope: MemoryScope; }
+export interface McpRichFileEntry { name: string; type: string | null; modified: string | null; status: "active" | "stale" | "expired" | "superseded"; statusDetail?: string; description: string | null; }
+export interface McpSearchCache {
+	search(dirs: { dir: string; scope: MemoryScope }[], query: string, opts?: { limit?: number; includeInactive?: boolean; today?: string }): McpCachedSearchHit[];
+	listRich(dir: string, today?: string): McpRichFileEntry[];
+	invalidate(dir?: string): void;
 }
+export interface McpToolContext { defaultCwd: string; resolver: PathResolver; cache?: McpSearchCache; }
 
-export interface McpToolResult {
-	content: { type: "text"; text: string }[];
-	isError?: boolean;
-}
-
-export interface McpToolContext {
-	defaultCwd: string;
-	resolver: PathResolver;
-}
-
-const CWD_PROP = {
-	type: "string",
-	description: "Absolute path to the active project directory (strongly recommended when the MCP server runs globally).",
-};
+const VALID_TYPES = new Set(["project", "reference", "feedback", "user"]);
+const str = (description: string, en?: string[]) => (en ? { type: "string", enum: en, description } : { type: "string", description });
+const CWD = str("Absolute path to the active project directory (strongly recommended when running globally).");
+const defTool = (name: string, title: string, description: string, [readOnlyHint, destructiveHint, idempotentHint]: [boolean, boolean, boolean], properties: Record<string, unknown>, required?: string[]): McpToolDefinition => ({
+	name, description,
+	annotations: { title, readOnlyHint, destructiveHint, idempotentHint, openWorldHint: false },
+	inputSchema: { type: "object", properties: { cwd: CWD, ...properties }, ...(required ? { required } : {}), additionalProperties: false },
+});
 
 export const MCP_TOOLS: McpToolDefinition[] = [
-	{
-		name: "memory_context",
-		description:
-			"Read the session-start persistent memory context (NOW.md, MEMORY.md, recent handoff kickoff pointer, and global digest) for a project.",
-		inputSchema: {
-			type: "object",
-			properties: {
-				cwd: CWD_PROP,
-				scope: {
-					type: "string",
-					enum: ["both", "project", "global"],
-					description: "Which memory tier(s) to load (default: 'both').",
-				},
-				max_chars: {
-					type: "integer",
-					description: "Optional strict character budget for rendered context (default: AGENT_MEMORY_MAX_CHARS or 8000).",
-				},
-			},
-			additionalProperties: false,
-		},
-	},
-	{
-		name: "memory_read",
-		description:
-			"List all markdown files in the memory home (when 'file' is omitted) or read a specific memory file in full.",
-		inputSchema: {
-			type: "object",
-			properties: {
-				cwd: CWD_PROP,
-				file: {
-					type: "string",
-					description: "Bare .md filename to read (e.g. 'NOW.md', 'MEMORY.md', or 'build-notes.md'). Omit to list files.",
-				},
-				scope: {
-					type: "string",
-					enum: ["project", "global"],
-					description: "Memory tier ('project' default, or 'global' for cross-project user/feedback memory).",
-				},
-			},
-			additionalProperties: false,
-		},
-	},
-	{
-		name: "memory_write",
-		description:
-			"Write or update a memory file atomically with file locking. Auto-bootstraps a missing project memory home, auto-stamps metadata.modified to today's ISO date, and optionally upserts the topic's pointer line in MEMORY.md.",
-		inputSchema: {
-			type: "object",
-			properties: {
-				cwd: CWD_PROP,
-				file: {
-					type: "string",
-					description: "Bare .md filename (kebab-case, e.g. 'auth-gotchas.md' or 'NOW.md').",
-				},
-				content: {
-					type: "string",
-					description: "Full markdown content to write (include YAML frontmatter for topic files).",
-				},
-				scope: {
-					type: "string",
-					enum: ["project", "global"],
-					description: "Memory tier ('project' default, or 'global' for cross-project user/feedback rules).",
-				},
-				index_line: {
-					type: "string",
-					description: "Optional MEMORY.md index line to insert or update in place, e.g. '- [Title](file.md) — hook. Read when: ...'.",
-				},
-				touch_modified: {
-					type: "boolean",
-					description: "Auto-update frontmatter metadata.modified to today's ISO date (default: true).",
-				},
-			},
-			required: ["file", "content"],
-			additionalProperties: false,
-		},
-	},
-	{
-		name: "memory_search",
-		description:
-			"Section-aware multi-term AND search across project and global memory topic files, ranked by heading matches and term density.",
-		inputSchema: {
-			type: "object",
-			properties: {
-				cwd: CWD_PROP,
-				query: {
-					type: "string",
-					description: "Space-separated search terms (all terms must match within a section).",
-				},
-				scope: {
-					type: "string",
-					enum: ["both", "project", "global"],
-					description: "Which memory tier(s) to search (default: 'both').",
-				},
-				limit: {
-					type: "integer",
-					minimum: 1,
-					maximum: 50,
-					description: "Maximum number of hits to return (default: 10).",
-				},
-			},
-			required: ["query"],
-			additionalProperties: false,
-		},
-	},
-	{
-		name: "memory_maintain",
-		description:
-			"Run memory maintenance: 'audit' checks frontmatter/staleness/MEMORY.md index health, 'distill' finds recurring failure lessons from scratchpads, 'bootstrap' initializes MEMORY.md and NOW.md.",
-		inputSchema: {
-			type: "object",
-			properties: {
-				cwd: CWD_PROP,
-				action: {
-					type: "string",
-					enum: ["audit", "distill", "bootstrap"],
-					description: "Maintenance operation to perform.",
-				},
-				scope: {
-					type: "string",
-					enum: ["project", "global"],
-					description: "Optional tier filter ('project' or 'global').",
-				},
-			},
-			required: ["action"],
-			additionalProperties: false,
-		},
-	},
+	defTool("memory_context", "Read Memory Context", "Read session-start persistent memory context (NOW.md, MEMORY.md, recent handoff pointer, global digest).", [true, false, true], {
+		scope: str("Memory tier(s) to load (default: 'both').", ["both", "project", "global"]),
+		max_chars: { type: "integer", description: "Strict character budget (default: AGENT_MEMORY_MAX_CHARS or 8000)." },
+	}),
+	defTool("memory_read", "Read or List Memory", "List memory files with metadata/status (when 'file' is omitted) or read a memory file, handoff ('handoffs/<file>.md'), or scratchpad ('scratchpad/<file>.md').", [true, false, true], {
+		file: str("Bare .md filename, 'handoffs/<file>.md', or 'scratchpad/<file>.md'. Omit to list files."),
+		scope: str("Memory tier ('project' default, or 'global').", ["project", "global"]),
+		section: str("Section(s) to list when 'file' is omitted (default: 'all').", ["topics", "handoffs", "scratchpad", "all"]),
+	}),
+	defTool("memory_write", "Write Memory File", "Write or append to a memory file atomically with locking. Auto-bootstraps missing homes, auto-generates YAML frontmatter & MEMORY.md index line, and stamps metadata.modified.", [false, false, false], {
+		file: str("Bare .md filename (kebab-case, e.g. 'auth-gotchas.md' or 'NOW.md')."),
+		content: str("Markdown content to write or append. Topic files without frontmatter get auto-generated frontmatter."),
+		scope: str("Memory tier ('project' default, or 'global').", ["project", "global"]),
+		mode: str("Write mode: 'write' (default) or 'append'.", ["write", "append"]),
+		type: str("Memory type for auto-generated frontmatter.", ["project", "reference", "feedback", "user"]),
+		description: str("One-line summary for auto-generated frontmatter and MEMORY.md index line."),
+		valid_until: str("Optional ISO expiry date (YYYY-MM-DD) for auto-generated frontmatter."),
+		supersedes: { type: "array", items: { type: "string" }, description: "Optional list of superseded topic filenames." },
+		index_line: str("Optional MEMORY.md index line to upsert."),
+		touch_modified: { type: "boolean", description: "Auto-update metadata.modified to today's ISO date (default: true)." },
+	}, ["file", "content"]),
+	defTool("memory_search", "Search or Recall Memory", "BM25-lite + recency search across project and global topics (skipping expired/superseded by default), or error-signature recall ('mode: recall').", [true, false, true], {
+		query: str("Search terms (mode='search') or raw error output (mode='recall')."),
+		scope: str("Memory tier(s) to search (default: 'both').", ["both", "project", "global"]),
+		limit: { type: "integer", minimum: 1, maximum: 50, description: "Max hits to return (default: 10)." },
+		include_inactive: { type: "boolean", description: "Include expired and superseded topics (default: false)." },
+		mode: str("Retrieval mode: 'search' (default) or 'recall'.", ["search", "recall"]),
+	}, ["query"]),
+	defTool("memory_maintain", "Maintain Memory Home", "Run memory maintenance: 'audit', 'distill', 'consolidate', 'bootstrap', or 'delete'.", [false, true, false], {
+		action: str("Maintenance operation to perform.", ["audit", "distill", "consolidate", "bootstrap", "delete"]),
+		scope: str("Optional tier filter ('project' or 'global').", ["project", "global"]),
+		file: str("Bare .md topic filename to delete (required for action='delete'; MEMORY.md/NOW.md are protected)."),
+	}, ["action"]),
 ];
 
-function textResult(text: string, isError = false): McpToolResult {
-	return isError
-		? { content: [{ type: "text", text }], isError: true }
-		: { content: [{ type: "text", text }] };
+const ok = (text: string, isError = false): McpToolResult => (isError ? { content: [{ type: "text", text }], isError: true } : { content: [{ type: "text", text }] });
+const parseScope = (v: unknown): MemoryScope => (v === "global" ? "global" : "project");
+const parseBothScope = (v: unknown): MemoryScope | "both" => (v === "project" || v === "global" ? v : "both");
+const todayIso = () => new Date().toISOString().slice(0, 10);
+
+function parseDescription(content: string): string | null {
+	const raw = content.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1].match(/^[ \t]*description:[ \t]*(.+?)\s*$/m)?.[1].trim();
+	return raw ? ((/^".*"$|^'.*'$/.test(raw) ? raw.slice(1, -1) : raw) || null) : null;
 }
 
-function resolveCwd(args: Record<string, unknown>, defaultCwd: string): string {
-	return typeof args.cwd === "string" && args.cwd.trim() ? resolve(args.cwd.trim()) : defaultCwd;
+function listRichDirect(dir: string, today: string): McpRichFileEntry[] {
+	const { files } = listMemoryFilesInDir(dir);
+	const contents: Record<string, string> = {};
+	for (const name of files) { try { contents[name] = readFileSync(join(dir, name), "utf-8"); } catch { contents[name] = ""; } }
+	const inactive = inactiveTopics(contents, today);
+	return files.map((name) => {
+		const content = contents[name] ?? "", type = parseType(content), modified = parseModified(content), description = parseDescription(content);
+		const reason = inactive.get(name);
+		if (reason) return { name, type, modified, status: reason.startsWith("expired") ? "expired" : "superseded", statusDetail: reason, description };
+		const age = name !== "MEMORY.md" && modified ? ageDays(modified, today) : null;
+		const threshold = staleThreshold(name, type);
+		if (age !== null && age > threshold) return { name, type, modified, status: "stale", statusDetail: `${age}d old (threshold ${threshold}d)`, description };
+		return { name, type, modified, status: "active", description };
+	});
 }
 
-function parseScope(val: unknown): MemoryScope {
-	return val === "global" ? "global" : "project";
+function formatRichEntry(e: McpRichFileEntry): string {
+	if (e.name === "MEMORY.md") return `- ${e.name}`;
+	const meta = [e.type, e.modified, e.statusDetail ? `${e.status}: ${e.statusDetail}` : e.status].filter(Boolean);
+	return `- ${e.name} [${meta.join(" | ")}]${e.description ? ` — ${e.description}` : ""}`;
 }
 
-function parseBothScope(val: unknown): MemoryScope | "both" {
-	if (val === "project" || val === "global") return val;
-	return "both";
+function buildAutoFrontmatter(opts: { file: string; content: string; scope: MemoryScope; type?: string; description?: string; validUntil?: string; supersedes?: string[]; today: string }) {
+	const stem = opts.file.slice(0, -3);
+	const title = opts.content.match(/^#\s+(.+)$/m)?.[1].trim() || stem.split(/[-_]+/).filter(Boolean).map((w) => w[0].toUpperCase() + w.slice(1)).join(" ");
+	const desc = (opts.description?.trim() || title).replace(/[\r\n]+/g, " ");
+	const t = opts.type && VALID_TYPES.has(opts.type) ? opts.type : (opts.scope === "global" ? "user" : "project");
+	const fm = [
+		"---", `name: ${stem}`, `description: ${JSON.stringify(desc)}`, "tags:", `  - type/${t}`,
+		"metadata:", "  node_type: memory", `  type: ${t}`, `  modified: ${opts.today}`,
+		...(opts.validUntil ? [`  valid_until: ${opts.validUntil}`] : []),
+		...(opts.supersedes?.length ? ["  supersedes:", ...opts.supersedes.map((s) => `    - ${s}`)] : []),
+		"---", "",
+	];
+	return { content: `${fm.join("\n")}\n${opts.content.replace(/^\r?\n+/, "")}`, defaultIndexLine: `- [${title}](${opts.file}) — ${desc}.` };
 }
 
-export function handleToolCall(
-	name: string,
-	rawArgs: unknown,
-	ctx: McpToolContext,
-): McpToolResult {
-	const args = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
-		? (rawArgs as Record<string, unknown>)
-		: {};
-	const cwd = resolveCwd(args, ctx.defaultCwd);
+function formatSubdir(dir: string, sub: "handoffs" | "scratchpad", label: string, standalone: boolean): string | null {
+	const files = listSubdirFiles(dir, sub);
+	if (!files.length) return standalone ? `No ${label.toLowerCase()} in ${dir}.` : null;
+	return `${standalone ? `${label} in ${dir}` : label} (${files.length}):\n${files.map((f) => `- ${sub}/${f}`).join("\n")}`;
+}
+
+function scopedDirsFor(cwd: string, scope: MemoryScope | "both", resolver: PathResolver): { dir: string; scope: MemoryScope }[] {
+	const out: { dir: string; scope: MemoryScope }[] = [];
+	const proj = scope === "global" ? null : resolver.existingMemoryHomeFor(cwd);
+	const glob = scope === "project" ? null : existingGlobalMemoryHome();
+	if (proj) out.push({ dir: proj, scope: "project" });
+	if (glob) out.push({ dir: glob, scope: "global" });
+	return out;
+}
+
+function collectHits(dirs: { dir: string; scope: MemoryScope }[], limit: number, fn: (dir: string) => { file: string; line: string; heading?: string }[], withHeading: boolean): string[] {
+	const seen = new Set<string>(), hits: string[] = [];
+	for (const { dir, scope } of dirs) {
+		for (const h of fn(dir)) {
+			if (hits.length >= limit || seen.has(`${h.file}\0${h.line}`)) continue;
+			seen.add(`${h.file}\0${h.line}`);
+			hits.push(`[${scope}] ${h.file}${withHeading && h.heading ? ` [${h.heading}]` : ""}: ${h.line}`);
+		}
+	}
+	return hits;
+}
+
+export function handleToolCall(name: string, rawArgs: unknown, ctx: McpToolContext): McpToolResult {
+	const args = rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs) ? (rawArgs as Record<string, unknown>) : {};
+	const cwd = typeof args.cwd === "string" && args.cwd.trim() ? resolve(args.cwd.trim()) : ctx.defaultCwd;
 
 	try {
 		switch (name) {
-			case "memory_context": {
-				const scope = parseBothScope(args.scope);
-				const maxChars = typeof args.max_chars === "number" ? args.max_chars : undefined;
-				const res = readMemoryContext(cwd, { scope, maxChars, resolver: ctx.resolver });
-				return textResult(res.rendered);
-			}
+			case "memory_context":
+				return ok(readMemoryContext(cwd, { scope: parseBothScope(args.scope), maxChars: typeof args.max_chars === "number" ? args.max_chars : undefined, resolver: ctx.resolver }).rendered);
 
 			case "memory_read": {
-				const scope = parseScope(args.scope);
-				const file = typeof args.file === "string" ? args.file.trim() : "";
-				if (!file) {
-					const listed = listMemoryFiles(cwd, scope, { resolver: ctx.resolver });
-					if (!listed) {
-						return textResult(`No ${scope} memory home found for ${cwd}.`, true);
-					}
-					return textResult(
-						listed.files.length > 0
-							? `Files in ${listed.dir}:\n${listed.files.join("\n")}`
-							: `(${listed.dir} is empty)`,
-					);
+				const scope = parseScope(args.scope), file = typeof args.file === "string" ? args.file.trim() : "";
+				if (file) {
+					const read = readMemoryFile(cwd, file, scope, { resolver: ctx.resolver });
+					return read ? ok(read.content) : ok(`File not found in ${scope} memory: ${file}`, true);
 				}
-				const read = readMemoryFile(cwd, file, scope, { resolver: ctx.resolver });
-				if (!read) {
-					return textResult(`File not found in ${scope} memory: ${file}`, true);
+				const dir = resolveMemoryDir(cwd, scope, { create: false, resolver: ctx.resolver });
+				if (!dir) return ok(`No ${scope} memory home found for ${cwd}.`, true);
+				const sec = args.section === "topics" || args.section === "handoffs" || args.section === "scratchpad" ? args.section : "all";
+				const out: string[] = [];
+				if (sec === "topics" || sec === "all") {
+					const entries = ctx.cache ? ctx.cache.listRich(dir, todayIso()) : listRichDirect(dir, todayIso());
+					out.push(entries.length ? `Files in ${dir}:\n${entries.map(formatRichEntry).join("\n")}` : `(${dir} is empty)`);
 				}
-				return textResult(read.content);
+				for (const [sub, label] of [["handoffs", "Handoffs"], ["scratchpad", sec === "scratchpad" ? "Scratchpad files" : "Scratchpad"]] as const) {
+					if (sec !== sub && sec !== "all") continue;
+					const block = formatSubdir(dir, sub, label, sec === sub);
+					if (block) out.push(block);
+				}
+				return ok(out.join("\n\n"));
 			}
 
 			case "memory_write": {
-				const file = typeof args.file === "string" ? args.file : "";
-				const content = typeof args.content === "string" ? args.content : undefined;
-				if (!file) return textResult("Missing required parameter 'file'.", true);
-				if (content === undefined) return textResult("Missing required parameter 'content'.", true);
-
+				const file = typeof args.file === "string" ? args.file : "", content = typeof args.content === "string" ? args.content : undefined;
+				if (!file) return ok("Missing required parameter 'file'.", true);
+				if (content === undefined) return ok("Missing required parameter 'content'.", true);
 				const scope = parseScope(args.scope);
-				const indexLine = typeof args.index_line === "string" ? args.index_line : undefined;
-				const touchModified = typeof args.touch_modified === "boolean" ? args.touch_modified : true;
-
-				const res = writeMemoryFile(cwd, {
-					file,
-					content,
-					scope,
-					indexLine,
-					touchModified,
-					resolver: ctx.resolver,
-				});
-
-				const lines = [
+				if (args.mode === "append") {
+					const res = appendMemoryFile(cwd, { file, content, scope, resolver: ctx.resolver });
+					ctx.cache?.invalidate(res.dir);
+					return ok([
+						`Appended to ${res.file} (${res.bytes} bytes total) in ${res.dir} [scope=${res.scope}].`,
+						...(res.bootstrapped ? ["Bootstrapped new project memory home (MEMORY.md, NOW.md)."] : []),
+						...(res.modifiedDate ? [`metadata.modified: ${res.modifiedDate}`] : []),
+					].join("\n"));
+				}
+				const safe = assertSafeFilename(file);
+				let finalContent = content, indexLine = typeof args.index_line === "string" ? args.index_line : undefined;
+				if (safe !== "MEMORY.md" && safe !== "NOW.md" && !/^---\r?\n/.test(content)) {
+					const gen = buildAutoFrontmatter({
+						file: safe, content, scope, today: todayIso(),
+						type: typeof args.type === "string" ? args.type : undefined,
+						description: typeof args.description === "string" ? args.description : undefined,
+						validUntil: typeof args.valid_until === "string" && args.valid_until.trim() ? args.valid_until.trim() : undefined,
+						supersedes: Array.isArray(args.supersedes) ? args.supersedes.filter((s): s is string => typeof s === "string" && s.trim().length > 0).map((s) => s.trim()) : undefined,
+					});
+					finalContent = gen.content;
+					indexLine ??= gen.defaultIndexLine;
+				}
+				const res = writeMemoryFile(cwd, { file: safe, content: finalContent, scope, indexLine, touchModified: typeof args.touch_modified === "boolean" ? args.touch_modified : true, resolver: ctx.resolver });
+				ctx.cache?.invalidate(res.dir);
+				return ok([
 					`Wrote ${res.file} (${res.bytes} bytes) in ${res.dir} [scope=${res.scope}].`,
-				];
-				if (res.bootstrapped) lines.push("Bootstrapped new project memory home (MEMORY.md, NOW.md).");
-				if (res.modifiedDate) lines.push(`metadata.modified: ${res.modifiedDate}`);
-				if (res.indexUpdated) lines.push("Updated MEMORY.md index.");
-				for (const w of res.warnings) lines.push(`Warning: ${w}`);
-				return textResult(lines.join("\n"));
+					...(res.bootstrapped ? ["Bootstrapped new project memory home (MEMORY.md, NOW.md)."] : []),
+					...(res.modifiedDate ? [`metadata.modified: ${res.modifiedDate}`] : []),
+					...(res.indexUpdated ? ["Updated MEMORY.md index."] : []),
+					...res.warnings.map((w) => `Warning: ${w}`),
+				].join("\n"));
 			}
 
 			case "memory_search": {
 				const query = typeof args.query === "string" ? args.query.trim() : "";
-				if (!query) return textResult("Missing required parameter 'query'.", true);
-
-				const scope = parseBothScope(args.scope);
-				const limit = typeof args.limit === "number" && Number.isFinite(args.limit)
-					? Math.min(50, Math.max(1, Math.floor(args.limit)))
-					: 10;
-
-				const projDir = scope === "global" ? null : ctx.resolver.existingMemoryHomeFor(cwd);
-				const globDir = scope === "project" ? null : existingGlobalMemoryHome();
-				const dirs = [projDir, globDir].filter((d): d is string => Boolean(d));
-				if (dirs.length === 0) {
-					return textResult(`No memory home found for ${cwd}.`, true);
+				if (!query) return ok("Missing required parameter 'query'.", true);
+				const dirs = scopedDirsFor(cwd, parseBothScope(args.scope), ctx.resolver);
+				if (!dirs.length) return ok(`No memory home found for ${cwd}.`, true);
+				const limit = typeof args.limit === "number" && Number.isFinite(args.limit) ? Math.min(50, Math.max(1, Math.floor(args.limit))) : 10;
+				const includeInactive = args.include_inactive === true;
+				if (args.mode === "recall") {
+					const sig = normalizeSignature(redact(query));
+					const hits = sig ? collectHits(dirs, limit, (d) => findRecallAcross([d], sig, { maxHits: limit }), false) : [];
+					return ok(hits.length ? hits.join("\n") : "(no recall matches)");
 				}
-
-				const hits = searchTopicsAcross(dirs, query, { limit });
-				if (hits.length === 0) return textResult("(no matches)");
-				const formatted = hits
-					.map((h) => `${h.file}${h.heading ? ` [${h.heading}]` : ""}: ${h.line}`)
-					.join("\n");
-				return textResult(formatted);
+				if (ctx.cache) {
+					const hits = ctx.cache.search(dirs, query, { limit, includeInactive });
+					return ok(hits.length ? hits.map((h) => `[${h.scope}] ${h.file}${h.heading ? ` [${h.heading}]` : ""}: ${h.line}`).join("\n") : "(no matches)");
+				}
+				const hits = collectHits(dirs, limit, (d) => searchTopicsAcross([d], query, { limit, includeInactive }), true);
+				return ok(hits.length ? hits.join("\n") : "(no matches)");
 			}
 
 			case "memory_maintain": {
 				const action = typeof args.action === "string" ? args.action : "";
 				const explicitScope = args.scope === "project" || args.scope === "global" ? args.scope : undefined;
+				const existingDir = () => (explicitScope === "global" ? existingGlobalMemoryHome() : ctx.resolver.existingMemoryHomeFor(cwd));
 
 				if (action === "bootstrap") {
-					const target = explicitScope === "global"
-						? globalMemoryHome()
-						: ctx.resolver.memoryHomeFor(cwd);
-					const res = bootstrapMemoryHome(target);
-					return textResult(
-						`Memory home: ${res.dir}\nCreated: ${res.created.join(", ") || "none"}\nSkipped: ${res.skipped.join(", ") || "none"}`,
-					);
+					const res = bootstrapMemoryHome(explicitScope === "global" ? globalMemoryHome() : ctx.resolver.memoryHomeFor(cwd));
+					ctx.cache?.invalidate(res.dir);
+					return ok(`Memory home: ${res.dir}\nCreated: ${res.created.join(", ") || "none"}\nSkipped: ${res.skipped.join(", ") || "none"}`);
 				}
-
 				if (action === "distill") {
-					const dir = explicitScope === "global"
-						? existingGlobalMemoryHome()
-						: ctx.resolver.existingMemoryHomeFor(cwd);
-					if (!dir) return textResult(`No ${explicitScope ?? "project"} memory home found for ${cwd}.`, true);
+					const dir = existingDir();
+					if (!dir) return ok(`No ${explicitScope ?? "project"} memory home found for ${cwd}.`, true);
 					const stubs = buildDistillPlan(dir);
-					if (stubs.length === 0) return textResult(`No lesson candidates found in ${dir}.`);
-					const rendered = stubs
-						.map((s) => `=== ${s.filename} ===\nIndex: ${s.indexLine}\n${s.markdown}`)
-						.join("\n");
-					return textResult(rendered);
+					return ok(stubs.length ? stubs.map((s) => `=== ${s.filename} ===\nIndex: ${s.indexLine}\n${s.markdown}`).join("\n") : `No lesson candidates found in ${dir}.`);
 				}
-
+				if (action === "consolidate") {
+					const dir = existingDir();
+					if (!dir) return ok(`No ${explicitScope ?? "project"} memory home found for ${cwd}.`, true);
+					const res = consolidateLessons(dir);
+					if (res.added.length) ctx.cache?.invalidate(dir);
+					return ok(res.skippedReason ? `No lessons consolidated in ${dir} (${res.skippedReason}).`
+						: `Consolidated ${res.added.length} lesson(s) into ${res.file} (total: ${res.total}, evicted: ${res.evicted}):\n${res.added.map((s) => `- ${s}`).join("\n")}`);
+				}
+				if (action === "delete") {
+					const file = typeof args.file === "string" ? args.file.trim() : "";
+					if (!file) return ok("Missing required parameter 'file' for delete action.", true);
+					const targetScope: MemoryScope = explicitScope ?? "project";
+					const res = deleteMemoryFile(cwd, file, targetScope, { resolver: ctx.resolver });
+					if (!res.dir) return ok(`No ${targetScope} memory home found for ${cwd}.`, true);
+					if (!res.deleted && !res.indexUpdated) return ok(`File not found in ${targetScope} memory: ${res.file}`, true);
+					ctx.cache?.invalidate(res.dir);
+					return ok([...(res.deleted ? [`Deleted ${res.file} from ${res.dir} [scope=${res.scope}].`] : []), ...(res.indexUpdated ? ["Removed index entry from MEMORY.md."] : [])].join("\n"));
+				}
 				if (action === "audit") {
-					const projDir = explicitScope === "global" ? null : ctx.resolver.existingMemoryHomeFor(cwd);
-					const globDir = explicitScope === "project" ? null : existingGlobalMemoryHome();
-					const dirs = [projDir, globDir].filter((d): d is string => Boolean(d));
-					if (dirs.length === 0) {
-						return textResult(`No memory home found for ${cwd}.`, true);
-					}
+					const dirs = scopedDirsFor(cwd, explicitScope ?? "both", ctx.resolver).map((d) => d.dir);
+					if (!dirs.length) return ok(`No memory home found for ${cwd}.`, true);
 					const reports: string[] = [];
 					for (const d of dirs) {
 						const res = auditDir(d);
-						if (!res) return textResult(`Cannot read memory directory: ${d}`, true);
+						if (!res) return ok(`Cannot read memory directory: ${d}`, true);
 						reports.push(renderReport(d, res.report, res.fileCount));
 					}
-					return textResult(reports.join("\n\n"));
+					return ok(reports.join("\n\n"));
 				}
-
-				return textResult(`Unknown maintenance action '${action}'. Expected 'audit', 'distill', or 'bootstrap'.`, true);
+				return ok(`Unknown maintenance action '${action}'. Expected 'audit', 'distill', 'consolidate', 'bootstrap', or 'delete'.`, true);
 			}
 
-			default:
-				return textResult(`Unknown tool: ${name}`, true);
+			default: return ok(`Unknown tool: ${name}`, true);
 		}
 	} catch (err) {
-		return textResult((err as Error).message, true);
+		return ok((err as Error).message, true);
 	}
 }

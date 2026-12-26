@@ -1,11 +1,9 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { auditDir, renderReport } from "./core/audit.ts";
 import { bootstrapMemoryHome } from "./core/bootstrap.ts";
 import { buildDistillPlan, consolidateLessons } from "./core/distill.ts";
 import { existingGlobalMemoryHome, existingMemoryHomeFor, homeRoot, memoryHomeFor } from "./core/paths.ts";
-import { nodeBin } from "./core/nodebin.ts";
 import { appendFailure, consumePendingRecall, markResolved, writePendingRecall } from "./core/scratchpad.ts";
 import { findRecallAcross, renderRecall } from "./core/recall.ts";
 import { searchTopicsAcross } from "./core/search.ts";
@@ -19,6 +17,8 @@ import { runInit } from "./commands/init.ts";
 import { runRemove } from "./commands/remove.ts";
 import { runDoctor, runStatus } from "./commands/doctor.ts";
 import { runMcpServer } from "./mcp/server.ts";
+import { packageVersion } from "./core/version.ts";
+import { printMcpConfig } from "./mcp/config.ts";
 
 const RECALL_LIMIT = 2;
 const SEARCH_LIMIT = 10;
@@ -417,6 +417,7 @@ async function main(): Promise<number> {
 				print: args.includes("--print"),
 				adoptLegacy: args.includes("--adopt-legacy"),
 				bootstrap: args.includes("--bootstrap"),
+				mcp: args.includes("--mcp"),
 			});
 		}
 		case "remove": {
@@ -489,19 +490,7 @@ async function main(): Promise<number> {
 		}
 		case "mcp": {
 			if (args.includes("--print-config")) {
-				const root = homeRoot();
-				const config = {
-					mcpServers: {
-						"agent-memory": {
-							command: nodeBin(),
-							args: [join(root, "bin", "cli.js"), "mcp"],
-							env: {
-								AGENT_MEMORY_HOME: root,
-							},
-						},
-					},
-				};
-				console.log(JSON.stringify(config, null, 2));
+				console.log(JSON.stringify(printMcpConfig(homeRoot()), null, 2));
 				return 0;
 			}
 			const cwdFlag = args.find((a) => a.startsWith("--cwd="));
@@ -517,7 +506,7 @@ async function main(): Promise<number> {
 				"usage: agent-memory <command> [flags]",
 				"",
 				"commands:",
-				"  init        Wire harnesses (--harnesses=a,b, --yes, --print, --bootstrap)",
+				"  init        Wire harnesses (--harnesses=a,b, --yes, --print, --bootstrap, --mcp)",
 				"  doctor      Check memory hygiene and harness wiring (--json)",
 				"  status      One-line health status",
 				"  audit       Run standalone markdown hygiene audit [memory-home] (--json)",
@@ -539,12 +528,7 @@ async function main(): Promise<number> {
 		}
 		case "--version":
 		case "-v": {
-			let version = "0.4.0";
-			try {
-				const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf-8")) as { version?: string };
-				if (pkg.version) version = pkg.version;
-			} catch { /* installed bin copy without package.json */ }
-			console.log(version);
+			console.log(packageVersion());
 			return 0;
 		}
 		default:

@@ -13,6 +13,7 @@ import * as antigravity from "../harnesses/antigravity.ts";
 import * as claudeCode from "../harnesses/claude-code.ts";
 import * as codex from "../harnesses/codex.ts";
 import * as opencode from "../harnesses/opencode.ts";
+import { previewMcpWiring, wireMcp } from "../mcp/config.ts";
 
 export interface HarnessAdapter {
 	name: string;
@@ -111,7 +112,7 @@ function previewLegacyHomes(): void {
 }
 
 /** Emit what install WOULD wire — no writes, no side effects. */
-function printPlan(names: string[], root: string): void {
+function printPlan(names: string[], root: string, mcp?: boolean): void {
 	const m = markers(MARKER_TAG, "html");
 	// Single source of truth for the claude-code command: the same
 	// commandString() the installer wires (env-baked, node-binary-baked, quoted).
@@ -144,6 +145,10 @@ function printPlan(names: string[], root: string): void {
 		} else {
 			console.log(`(no print plan for ${name})`);
 		}
+		if (mcp) {
+			const preview = previewMcpWiring(name, root);
+			if (preview) console.log(preview);
+		}
 	}
 }
 
@@ -153,6 +158,7 @@ export interface InitOpts {
 	print?: boolean;
 	adoptLegacy?: boolean;
 	bootstrap?: boolean;
+	mcp?: boolean;
 }
 
 export async function runInit(opts: InitOpts): Promise<number> {
@@ -187,7 +193,7 @@ export async function runInit(opts: InitOpts): Promise<number> {
 			console.error(resolved);
 			return 2;
 		}
-		printPlan(resolved, root);
+		printPlan(resolved, root, opts.mcp);
 		return 0;
 	}
 
@@ -233,6 +239,10 @@ export async function runInit(opts: InitOpts): Promise<number> {
 		try {
 			const r = a.install({ root, yes: opts.yes, adoptLegacy: opts.adoptLegacy });
 			for (const line of r.lines) console.log(`${name}: ${line}`);
+			if (opts.mcp) {
+				const mr = wireMcp(name, root);
+				for (const line of mr.lines) console.log(`${name}: ${line}`);
+			}
 		} catch (err) {
 			console.error(`init failed while installing ${name}: ${(err as Error).message}`);
 			return 1;
