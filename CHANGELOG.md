@@ -4,7 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [0.2.0] — unreleased
+## [0.3.0] — 2026-12-26
+
+### Added
+
+- **Strict context budget & priority-ranked injection:** `readMemoryContext()` enforces a configurable character budget (`AGENT_MEMORY_MAX_CHARS`, default `8000`, or MCP `max_chars`) in priority order: unresolved handoff → project `NOW.md` → global rules → ranked `MEMORY.md` (keeping `"keep this file current"` and newest topics first, with a 1-line omission footer).
+- **Post-session dreaming consolidation (`lessons-learned.md`):** recurring resolved failures (≥2 sessions, uncovered) are automatically consolidated into a bounded `lessons-learned.md` file (FIFO cap of 20 entries; manually edited sections are protected) and indexed in `MEMORY.md` so future sessions recall them immediately. Manual trigger via `agent-memory distill --apply`; opt-out via `AGENT_MEMORY_AUTO_CONSOLIDATE=0`.
+- **GitHub Actions CI:** automated `verify-dist` + `npm test` on every push and pull request to `main`.
+
+## [0.2.0] — 2026-12-26
 
 ### Changed
 

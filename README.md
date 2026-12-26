@@ -1,5 +1,7 @@
 # agent-memory
 
+[![CI](https://github.com/plaah/agent-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/plaah/agent-memory/actions/workflows/ci.yml)
+
 Give every coding agent you use one shared, persistent project memory. **pi**, **Claude Code**, **Codex**, **opencode**, and **Antigravity** all read and write the same per-project markdown home (`~/.agent-memory/projects/<slug>/memory`), so context learned in one tool carries over to the next.
 
 - **Zero runtime dependencies** — plain markdown files and a lightweight Node.js CLI.
@@ -20,13 +22,13 @@ Give every coding agent you use one shared, persistent project memory. **pi**, *
 
 ```sh
 # Preview what will be wired (dry-run, writes nothing)
-npx github:plaah/agent-memory#v0.2.0 init --print
+npx github:plaah/agent-memory#v0.3.0 init --print
 
 # Wire detected harnesses non-interactively
-npx github:plaah/agent-memory#v0.2.0 init --harnesses=claude-code,codex,opencode,antigravity --yes
+npx github:plaah/agent-memory#v0.3.0 init --harnesses=claude-code,codex,opencode,antigravity --yes
 
 # Verify installation (expect exit 0)
-npx github:plaah/agent-memory#v0.2.0 doctor
+npx github:plaah/agent-memory#v0.3.0 doctor
 ```
 
 > **Non-TTY note:** Always pass `--harnesses=...` and `--yes` in scripts or agent sessions; interactive prompts read EOF on non-TTY stdin.
@@ -36,7 +38,7 @@ Once installed, the CLI is copied to `~/.agent-memory/bin/cli.js`, so you can ru
 ### pi
 
 ```sh
-pi install git:github.com/plaah/agent-memory@v0.2.0
+pi install git:github.com/plaah/agent-memory@v0.3.0
 # or from a local clone:
 pi install /path/to/agent-memory
 ```
@@ -115,7 +117,7 @@ See [`examples/`](examples/) for a full worked example.
 When a tool or shell command fails, `agent-memory` automatically captures the failure into `memory/scratchpad/<session>.md` (deduped by normalized error signature, secrets redacted, 14-day TTL).
 
 - **Recall on recurrence:** Captured failures are matched against your topic files (fast-path signature match + token-overlap fallback). On a match, a pointer to the known fix is surfaced immediately (pi notification, Claude Code `PostToolUse` context, Antigravity `PreInvocation` message).
-- **Session handoffs:** At session end, unresolved failures and next steps are written to `memory/handoffs/<ts>.md` and surfaced at the next session start.
+- **Session handoffs & dreaming consolidation:** At session end, unresolved failures and next steps are written to `memory/handoffs/<ts>.md`. Recurring resolved failures (≥2 sessions, uncovered) are automatically consolidated into a bounded `lessons-learned.md` file (FIFO cap of 20 entries; manually edited sections are never evicted) and indexed in `MEMORY.md` so future sessions recall them immediately. Set `AGENT_MEMORY_AUTO_CONSOLIDATE=0` to opt out, or run `agent-memory distill --apply` manually.
 - **Distill:** `agent-memory doctor` and `agent-memory distill` highlight recurring failure signatures that should be promoted into durable topic files.
 
 | Agent | Capture | Recall | Handoff | Distill |
@@ -135,7 +137,7 @@ node ~/.agent-memory/bin/cli.js mcp --print-config
 ```
 
 Exposed tools (all accept an optional `cwd` parameter, with `--cwd=<path>` as fallback):
-- `memory_context` — read `NOW.md`, `MEMORY.md`, recent handoff pointer, and global digest.
+- `memory_context` — read `NOW.md`, `MEMORY.md`, recent handoff pointer, and global digest under a strict priority-ranked character budget (optional `max_chars`, default `AGENT_MEMORY_MAX_CHARS` or `8000`).
 - `memory_read` — list memory files or read a `.md` file (`project` or `global`).
 - `memory_write` — atomic, file-locked write with auto-bootstrap, `metadata.modified` stamping, and optional `MEMORY.md` index upsert.
 - `memory_search` — section-aware multi-term `AND` search across project and global topics.
@@ -154,7 +156,7 @@ agent-memory <command> [flags]
 | `audit [memory-home]` | Run standalone markdown hygiene audit (exit `0` healthy, `1` issues, `2` unreadable). |
 | `bootstrap [cwd]` | Idempotently scaffold `MEMORY.md` and `NOW.md` (`--json`). |
 | `search <terms>` | Section-aware multi-term `AND` search across project and global topic files. |
-| `distill [cwd]` | Surface recurring/resolved failure signatures as topic-file stubs (`--json`). |
+| `distill [cwd]` | Surface recurring failure signatures as topic stubs (`--apply` to consolidate into `lessons-learned.md`, `--json`). |
 | `mcp` | Start stdio MCP server (`--cwd=<path>`, `--print-config`). |
 | `migrate` | Move legacy `~/.claude/projects/*/memory` homes into `~/.agent-memory`. |
 | `debug-tail` | Tail redacted hook traces when `AGENT_MEMORY_DEBUG=1` (`--lines=N`, `--json`). |
@@ -167,16 +169,25 @@ agent-memory <command> [flags]
 Override the default `~/.agent-memory` root (for example, to sync notes via Dropbox or iCloud):
 
 ```sh
-AGENT_MEMORY_HOME=~/Dropbox/agent-memory npx github:plaah/agent-memory#v0.2.0 init --harnesses=claude-code,codex,opencode --yes
+AGENT_MEMORY_HOME=~/Dropbox/agent-memory npx github:plaah/agent-memory#v0.3.0 init --harnesses=claude-code,codex,opencode --yes
 ```
 
 `init` bakes the absolute path into wired hooks (since hook subprocesses often don't inherit shell profiles). Re-run `init` if you change `AGENT_MEMORY_HOME`, and avoid running `init` simultaneously from two machines against the same synced folder.
 
+### Environment variables
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `AGENT_MEMORY_HOME` | `~/.agent-memory` | Root directory for memory homes and installed CLI |
+| `AGENT_MEMORY_MAX_CHARS` | `8000` | Strict character budget for session-start & `memory_context` injection (priority: handoff → `NOW.md` → global → ranked `MEMORY.md`) |
+| `AGENT_MEMORY_AUTO_CONSOLIDATE` | `1` | Set to `0` to disable automatic consolidation into `lessons-learned.md` on session end |
+| `AGENT_MEMORY_DEBUG` | `0` | Set to `1` to write redacted hook traces to `<homeRoot>/debug.log` |
+
 ## Uninstall
 
 ```sh
-npx github:plaah/agent-memory#v0.2.0 remove                    # un-wire all harnesses
-npx github:plaah/agent-memory#v0.2.0 remove --harnesses=codex  # un-wire just one
+npx github:plaah/agent-memory#v0.3.0 remove                    # un-wire all harnesses
+npx github:plaah/agent-memory#v0.3.0 remove --harnesses=codex  # un-wire just one
 ```
 
 `remove` reverts every wired hook, prompt, plugin, and instruction block while **keeping your memory files intact**. Pass `--purge-home` to also remove `~/.agent-memory/bin/` and temporary files (memory homes are still preserved). To delete everything including your notes: `rm -rf ~/.agent-memory` (and `pi remove agent-memory` if installed in pi).
