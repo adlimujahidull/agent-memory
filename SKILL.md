@@ -1,11 +1,11 @@
 ---
 name: agent-memory-setup
-description: Install and wire shared persistent agent memory (agent-memory) so pi, Claude Code, Codex, and opencode share one per-project markdown memory home. Use when the user asks to install or wire shared persistent agent memory, set up agent-memory, or share memory between pi, Claude Code, Codex, and opencode.
+description: Install and wire shared persistent agent memory (agent-memory) so pi, Claude Code, Codex, opencode, and Antigravity share one per-project markdown memory home. Use when the user asks to install or wire shared persistent agent memory, set up agent-memory, or share memory between pi, Claude Code, Codex, opencode, and Antigravity.
 ---
 
 # agent-memory setup
 
-Install agent-memory, which gives pi, Claude Code, Codex, and opencode one shared per-project markdown memory home at `~/.agent-memory/projects/<slug>/memory` (`AGENT_MEMORY_HOME` overrides the root).
+Install agent-memory, which gives pi, Claude Code, Codex, opencode, and Antigravity one shared per-project markdown memory home at `~/.agent-memory/projects/<slug>/memory` (`AGENT_MEMORY_HOME` overrides the root).
 
 Tag used here: `#v0.2.0`.
 
@@ -20,12 +20,12 @@ Never run under sudo.
 
 ## 2. Detect harnesses, then install
 
-Detect which harnesses exist by config dirs: `~/.claude` (claude-code), `~/.codex` (codex), `~/.config/opencode` (opencode), and pi if the user uses pi.
+Detect which harnesses exist by config dirs: `~/.claude` (claude-code), `~/.codex` (codex), `~/.config/opencode` (opencode), `~/.gemini/config` or `~/.gemini/antigravity*` (antigravity), and pi if the user uses pi.
 
 Run init — ALWAYS with `--yes` and an explicit `--harnesses=` list. NEVER run a bare `init`: interactive prompts get EOF on non-TTY stdin and silently wire nothing.
 
 ```sh
-npx github:plaah/agent-memory#v0.2.0 init --harnesses=claude-code,codex,opencode --yes
+npx github:plaah/agent-memory#v0.2.0 init --harnesses=claude-code,codex,opencode,antigravity --yes
 ```
 
 (Adjust the `--harnesses=` list to the detected ones. Pi installs separately via `pi install git:github.com/plaah/agent-memory@v0.2.0`.)
@@ -42,7 +42,7 @@ Treat exit 1 as an incomplete install: report which harness failed from the doct
 
 State plainly:
 
-- What was wired per harness (claude-code: SessionStart hook in `~/.claude/settings.json`, `/memory-audit` command, instruction block in `~/.claude/CLAUDE.md`; codex: hooks block in `~/.codex/hooks.json`, `session-start-codex.sh`, `/memory` prompt, instruction block in `~/.codex/AGENTS.md`; opencode: plugin in `~/.config/opencode/plugins/`).
+- What was wired per harness (claude-code: SessionStart hook in `~/.claude/settings.json`, `/memory-audit` command, instruction block in `~/.claude/CLAUDE.md`; codex: hooks block in `~/.codex/hooks.json`, `session-start-codex.sh`, `/memory` prompt, instruction block in `~/.codex/AGENTS.md`; opencode: plugin in `~/.config/opencode/plugins/`; antigravity: `"agent-memory"` hooks in `~/.gemini/config/hooks.json`, `agent-memory-audit` skill in `~/.gemini/config/skills/agent-memory-audit/SKILL.md`, instruction block in `~/.gemini/GEMINI.md`).
 - Install manifest path: `~/.agent-memory/install-manifest.json`.
 - If codex was wired: the MANDATORY one-time trust step — the user must start the codex TUI, run `/hooks`, and approve `session-start-codex.sh`; until then the hook is silently skipped.
 - The SessionStart hook fires from the NEXT session. In the current session, if the memory home for this project already exists (`~/.agent-memory/projects/<slug-of-cwd>/memory/MEMORY.md`), perform the session-start read yourself NOW: read `NOW.md` and `MEMORY.md`, and any topic file the index marks relevant. If it does not exist yet, say the home starts empty and fills as sessions end.

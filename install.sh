@@ -8,7 +8,7 @@ node -e 'process.exit(+process.versions.node.split(".")[0] >= 20 ? 0 : 1)' 2>/de
 out=$(node dist/cli.js init --yes "$@" 2>&1) || { echo "$out"; echo "init failed — send me the output above."; exit 1; }
 echo "$out"
 case "$out" in *"nothing to do"*)
-  echo "No harness detected (no ~/.claude, ~/.codex, or ~/.config/opencode yet). Start your agent once, or run: ./install.sh --harnesses=claude-code"
+  echo "No harness detected (no ~/.claude, ~/.codex, ~/.config/opencode or ~/.gemini/config yet). Start your agent once, or run: ./install.sh --harnesses=claude-code"
   exit 1;;
 esac
 node dist/cli.js doctor || { echo "doctor reported problems above — send me the output."; exit 1; }

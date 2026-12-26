@@ -1,6 +1,6 @@
 # agent-memory
 
-Give every coding agent you use one shared, persistent project memory. **pi**, **Claude Code**, **Codex**, and **opencode** all read and write the same per-project markdown home (`~/.agent-memory/projects/<slug>/memory`), so context learned in one tool carries over to the next.
+Give every coding agent you use one shared, persistent project memory. **pi**, **Claude Code**, **Codex**, **opencode**, and **Antigravity** all read and write the same per-project markdown home (`~/.agent-memory/projects/<slug>/memory`), so context learned in one tool carries over to the next.
 
 - **Zero runtime dependencies** — plain markdown files and a lightweight Node.js CLI.
 - **Shared & per-project** — each repo gets its own memory home (with optional global memory across projects).
@@ -16,14 +16,14 @@ Give every coding agent you use one shared, persistent project memory. **pi**, *
 
 ## Quickstart
 
-### Claude Code, Codex, and opencode
+### Claude Code, Codex, opencode, and Antigravity
 
 ```sh
 # Preview what will be wired (dry-run, writes nothing)
 npx github:plaah/agent-memory#v0.2.0 init --print
 
 # Wire detected harnesses non-interactively
-npx github:plaah/agent-memory#v0.2.0 init --harnesses=claude-code,codex,opencode --yes
+npx github:plaah/agent-memory#v0.2.0 init --harnesses=claude-code,codex,opencode,antigravity --yes
 
 # Verify installation (expect exit 0)
 npx github:plaah/agent-memory#v0.2.0 doctor
@@ -61,6 +61,7 @@ Wires every detected harness and runs `doctor`. Pass `--harnesses=claude-code,co
 | **Claude Code** | `SessionStart`, `PostToolUse`, and `SessionEnd` hooks in `~/.claude/settings.json`, `/memory-audit` command in `~/.claude/commands/memory-audit.md`, instruction block in `~/.claude/CLAUDE.md` |
 | **Codex** | `SessionStart` hook in `~/.codex/hooks.json` (`session-start-codex.sh`), `/memory` prompt in `~/.codex/prompts/memory.md`, instruction block in `~/.codex/AGENTS.md` |
 | **opencode** | Plugin in `~/.config/opencode/plugins/` (`memory_audit` tool, session-start digest, failure capture, and living handoff) |
+| **Antigravity** | `SessionStart`, `PreInvocation`, `PostToolUse` (`run_command`), and `Stop` hooks in `~/.gemini/config/hooks.json`, `agent-memory-audit` skill in `~/.gemini/config/skills/agent-memory-audit/SKILL.md`, instruction block in `~/.gemini/GEMINI.md` |
 | **pi** | Native extension loaded via `pi install` (no external config files edited) |
 
 ### Codex one-time hook approval
@@ -113,7 +114,7 @@ See [`examples/`](examples/) for a full worked example.
 
 When a tool or shell command fails, `agent-memory` automatically captures the failure into `memory/scratchpad/<session>.md` (deduped by normalized error signature, secrets redacted, 14-day TTL).
 
-- **Recall on recurrence:** Captured failures are matched against your topic files (fast-path signature match + token-overlap fallback). On a match, a pointer to the known fix is surfaced immediately (pi notification, Claude Code `PostToolUse` context).
+- **Recall on recurrence:** Captured failures are matched against your topic files (fast-path signature match + token-overlap fallback). On a match, a pointer to the known fix is surfaced immediately (pi notification, Claude Code `PostToolUse` context, Antigravity `PreInvocation` message).
 - **Session handoffs:** At session end, unresolved failures and next steps are written to `memory/handoffs/<ts>.md` and surfaced at the next session start.
 - **Distill:** `agent-memory doctor` and `agent-memory distill` highlight recurring failure signatures that should be promoted into durable topic files.
 
@@ -122,6 +123,7 @@ When a tool or shell command fails, `agent-memory` automatically captures the fa
 | **pi** | `tool_result` | Notification | `session_shutdown` | `doctor` / `distill` |
 | **Claude Code** | `PostToolUse` (`Bash`) | `PostToolUse` context | `SessionEnd` | `doctor` / `distill` |
 | **opencode** | `tool.execute.after` | `agent-memory search` | `session.idle` | `doctor` / `distill` |
+| **Antigravity** | `PostToolUse` (`run_command`) | `PreInvocation` message | `Stop` | `doctor` / `distill` |
 | **Codex** | — | `agent-memory search` | — | `doctor` / `distill` |
 
 ### MCP Server (optional)
