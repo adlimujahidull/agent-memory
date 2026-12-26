@@ -22,13 +22,13 @@ Give every coding agent you use one shared, persistent project memory. **pi**, *
 
 ```sh
 # Preview what will be wired (dry-run, writes nothing)
-npx github:plaah/agent-memory#v0.4.0 init --print
+npx github:plaah/agent-memory#v0.5.0 init --print
 
 # Wire detected harnesses non-interactively
-npx github:plaah/agent-memory#v0.4.0 init --harnesses=claude-code,codex,opencode,antigravity --yes
+npx github:plaah/agent-memory#v0.5.0 init --harnesses=claude-code,codex,opencode,antigravity --yes
 
 # Verify installation (expect exit 0)
-npx github:plaah/agent-memory#v0.4.0 doctor
+npx github:plaah/agent-memory#v0.5.0 doctor
 ```
 
 > **Non-TTY note:** Always pass `--harnesses=...` and `--yes` in scripts or agent sessions; interactive prompts read EOF on non-TTY stdin.
@@ -38,7 +38,7 @@ Once installed, the CLI is copied to `~/.agent-memory/bin/cli.js`, so you can ru
 ### pi
 
 ```sh
-pi install git:github.com/plaah/agent-memory@v0.4.0
+pi install git:github.com/plaah/agent-memory@v0.5.0
 # or from a local clone:
 pi install /path/to/agent-memory
 ```
@@ -136,7 +136,7 @@ When a tool or shell command fails, `agent-memory` automatically captures the fa
 
 ```sh
 # Auto-wire the MCP server alongside hooks for your harnesses
-npx github:plaah/agent-memory#v0.4.0 init --harnesses=claude-code,codex,opencode,antigravity --yes --mcp
+npx github:plaah/agent-memory#v0.5.0 init --harnesses=claude-code,codex,opencode,antigravity --yes --mcp
 
 # Or print a ready-to-paste config snippet for any other MCP client
 node ~/.agent-memory/bin/cli.js mcp --print-config
@@ -181,7 +181,7 @@ agent-memory <command> [flags]
 Override the default `~/.agent-memory` root (for example, to sync notes via Dropbox or iCloud):
 
 ```sh
-AGENT_MEMORY_HOME=~/Dropbox/agent-memory npx github:plaah/agent-memory#v0.4.0 init --harnesses=claude-code,codex,opencode --yes
+AGENT_MEMORY_HOME=~/Dropbox/agent-memory npx github:plaah/agent-memory#v0.5.0 init --harnesses=claude-code,codex,opencode --yes
 ```
 
 `init` bakes the absolute path into wired hooks (since hook subprocesses often don't inherit shell profiles). Re-run `init` if you change `AGENT_MEMORY_HOME`, and avoid running `init` simultaneously from two machines against the same synced folder.
@@ -198,8 +198,8 @@ AGENT_MEMORY_HOME=~/Dropbox/agent-memory npx github:plaah/agent-memory#v0.4.0 in
 ## Uninstall
 
 ```sh
-npx github:plaah/agent-memory#v0.4.0 remove                    # un-wire all harnesses
-npx github:plaah/agent-memory#v0.4.0 remove --harnesses=codex  # un-wire just one
+npx github:plaah/agent-memory#v0.5.0 remove                    # un-wire all harnesses
+npx github:plaah/agent-memory#v0.5.0 remove --harnesses=codex  # un-wire just one
 ```
 
 `remove` reverts every wired hook, prompt, plugin, and instruction block while **keeping your memory files intact**. Pass `--purge-home` to also remove `~/.agent-memory/bin/` and temporary files (memory homes are still preserved). To delete everything including your notes: `rm -rf ~/.agent-memory` (and `pi remove agent-memory` if installed in pi).

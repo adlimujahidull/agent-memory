@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.5.0] — 2026-12-27
+
+### Added
+
+- **Modern MCP server (protocol `2025-06-18`):** multi-version negotiation (`2025-06-18`, `2025-03-26`, `2024-11-05`), tool `annotations` (`readOnlyHint: true` for zero-prompt auto-approval on reads), server `instructions`, MCP Resources (`memory://project/...`, `memory://global/...`, `handoffs/`, `scratchpad/`), and built-in MCP Prompts (`memory-session-start`, `memory-session-end`, `memory-audit`).
+- **100% v0.4.0 MCP tool parity:** `memory_read` supports `handoffs/*.md` and `scratchpad/*.md` plus rich metadata listing (`type`, `modified`, `status`, `description`); `memory_write` adds `mode: "append"` and optional auto-frontmatter (`type`, `description`, `valid_until`, `supersedes`); `memory_search` tags hits with `[project]`/`[global]`, adds `include_inactive`, and adds `mode: "recall"` for native error-signature known-fix lookup; `memory_maintain` adds `action: "consolidate"` and `action: "delete"`.
+- **Native MCP harness wiring (`init --mcp`):** opt-in auto-wiring of `agent-memory` MCP server into Antigravity, Claude Code, Codex, and opencode (preserving existing servers), with `doctor` health checks and clean `remove` rollback.
+
+### Changed
+
+- **Pure-JS Git root resolution & in-memory MCP cache:** replaced hot-path `git rev-parse` subprocess spawns with pure-JS `.git`/worktree/submodule resolution (~1,390x faster) and added an `mtime`-validated in-memory `McpMemoryCache` for sub-millisecond MCP reads and BM25-lite searches (~417x end-to-end speedup).
+
 ## [0.4.0] — 2026-12-27
 
 ### Added
