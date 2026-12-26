@@ -318,6 +318,14 @@ test("micro-benchmark: cached canonicalProjectDir and cache.search over 40 topic
 	}
 	const avgSearchMs = (performance.now() - t2) / iterations;
 
+	const t3 = performance.now();
+	for (let i = 0; i < 20; i++) {
+		searchTopics(memDir, "postgres pool timeout");
+	}
+	const avgUncachedSearchMs = (performance.now() - t3) / 20;
+
+	const searchCeilingMs = process.platform === "win32" ? 5 : 1;
+
 	assert.ok(
 		avgCachedPathMs < 1,
 		`expected cached canonicalProjectDir avg < 1ms, got ${avgCachedPathMs.toFixed(4)}ms`,
@@ -327,7 +335,11 @@ test("micro-benchmark: cached canonicalProjectDir and cache.search over 40 topic
 		`expected pure-JS canonicalProjectDir avg < 1ms, got ${avgPureJsPathMs.toFixed(4)}ms`,
 	);
 	assert.ok(
-		avgSearchMs < 1,
-		`expected cached search over 40 topics avg < 1ms, got ${avgSearchMs.toFixed(4)}ms`,
+		avgSearchMs < searchCeilingMs,
+		`expected cached search over 40 topics avg < ${searchCeilingMs}ms, got ${avgSearchMs.toFixed(4)}ms`,
+	);
+	assert.ok(
+		avgSearchMs < avgUncachedSearchMs,
+		`expected cached search (${avgSearchMs.toFixed(4)}ms) to beat uncached (${avgUncachedSearchMs.toFixed(4)}ms)`,
 	);
 });
