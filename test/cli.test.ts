@@ -666,11 +666,6 @@ test("pre-invocation-antigravity is fail-open and consumes pending recall once; 
 	assert.equal(ss.status, 0);
 	const ssMsg = JSON.parse(ss.stdout).injectSteps[0].systemMessage.systemMessage as string;
 	assert.ok(!ssMsg.includes("unresolved failure"), `expected resolved failure not to trigger pointer, got:\n${ssMsg}`);
-
-	// 7. Help usage includes pre-invocation-antigravity
-	const help = spawnSync(process.execPath, [CLI, "help"], { encoding: "utf-8" });
-	assert.equal(help.status, 0);
-	assert.ok(help.stdout.includes("pre-invocation-antigravity"));
 });
 
 function seedGlobalMemory(root: string, modified = new Date().toISOString().slice(0, 10)) {
@@ -1121,4 +1116,17 @@ test("bootstrap and distill human-readable output and no-arg cwd resolution", ()
 	const dEmpty = spawnSync(process.execPath, [CLI, "distill"], { cwd: workdir, env, encoding: "utf-8" });
 	assert.equal(dEmpty.status, 0, dEmpty.stderr);
 	assert.match(dEmpty.stdout, /no lesson candidates found in/);
+});
+
+test("CLI supports --help, -h, --version, and -v", () => {
+	for (const flag of ["help", "--help", "-h"]) {
+		const res = spawnSync(process.execPath, [CLI, flag], { encoding: "utf-8" });
+		assert.equal(res.status, 0, `${flag} failed: ${res.stderr}`);
+		assert.match(res.stdout, /usage: agent-memory/);
+	}
+	for (const flag of ["--version", "-v"]) {
+		const res = spawnSync(process.execPath, [CLI, flag], { encoding: "utf-8" });
+		assert.equal(res.status, 0, `${flag} failed: ${res.stderr}`);
+		assert.match(res.stdout.trim(), /^\d+\.\d+\.\d+/);
+	}
 });

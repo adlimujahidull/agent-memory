@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { auditDir, renderReport } from "./core/audit.ts";
 import { bootstrapMemoryHome } from "./core/bootstrap.ts";
@@ -445,8 +446,39 @@ async function main(): Promise<number> {
 				: process.cwd();
 			return runMcpServer({ defaultCwd });
 		}
-		case "help": {
-			console.log("usage: agent-memory <init|remove|doctor|status|audit|bootstrap|distill|migrate|capture|handoff|search|mcp|debug-tail|session-start|session-start-codex|session-start-antigravity|pre-invocation-antigravity> [--lines=N] [--json]");
+		case "help":
+		case "--help":
+		case "-h": {
+			console.log([
+				"usage: agent-memory <command> [flags]",
+				"",
+				"commands:",
+				"  init        Wire harnesses (--harnesses=a,b, --yes, --print, --bootstrap)",
+				"  doctor      Check memory hygiene and harness wiring (--json)",
+				"  status      One-line health status",
+				"  audit       Run standalone markdown hygiene audit [memory-home] (--json)",
+				"  bootstrap   Scaffold MEMORY.md and NOW.md [cwd] (--json)",
+				"  search      Multi-term AND search across project and global topics <terms>",
+				"  distill     Surface recurring failure signatures as topic stubs [cwd] (--json)",
+				"  mcp         Start stdio MCP server (--cwd=<path>, --print-config)",
+				"  migrate     Move legacy ~/.claude/projects/*/memory homes into shared root",
+				"  debug-tail  Tail redacted hook traces (--lines=N, --json)",
+				"  remove      Un-wire harnesses (--harnesses=a,b, --purge-home)",
+				"",
+				"flags:",
+				"  -h, --help     Show this help message",
+				"  -v, --version  Show package version",
+			].join("\n"));
+			return 0;
+		}
+		case "--version":
+		case "-v": {
+			let version = "0.2.0";
+			try {
+				const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf-8")) as { version?: string };
+				if (pkg.version) version = pkg.version;
+			} catch { /* installed bin copy without package.json */ }
+			console.log(version);
 			return 0;
 		}
 		default:

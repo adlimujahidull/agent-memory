@@ -2,7 +2,21 @@
   "name": "agent-memory",
   "version": "0.2.0",
   "description": "One shared markdown memory home for pi, Claude Code, Codex, and opencode — install, audit, and migrate wiring",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/plaah/agent-memory.git"
+  },
+  "homepage": "https://github.com/plaah/agent-memory#readme",
+  "bugs": {
+    "url": "https://github.com/plaah/agent-memory/issues"
+  },
   "type": "module",
+  "files": [
+    "dist",
+    "assets",
+    "README.md",
+    "SKILL.md"
+  ],
   "keywords": ["pi-package"],
   "bin": { "agent-memory": "dist/cli.js" },
   "scripts": {
