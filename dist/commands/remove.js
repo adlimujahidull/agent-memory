@@ -7,6 +7,7 @@ import * as antigravity from "../harnesses/antigravity.js";
 import * as claudeCode from "../harnesses/claude-code.js";
 import * as codex from "../harnesses/codex.js";
 import * as opencode from "../harnesses/opencode.js";
+import { unwireMcp } from "../mcp/config.js";
 const REMOVE_ADAPTERS = [
     { name: "claude-code", remove: claudeCode.remove },
     { name: "codex", remove: codex.remove },
@@ -106,6 +107,9 @@ export async function runRemove(opts) {
         try {
             const r = a.remove({ root });
             for (const line of r.lines)
+                console.log(`${name}: ${line}`);
+            const mr = unwireMcp(name, root);
+            for (const line of mr.lines)
                 console.log(`${name}: ${line}`);
         }
         catch (err) {

@@ -105,7 +105,7 @@ export function searchTopics(memoryDir, query, opts) {
                 continue;
             }
         }
-        const inactive = inactiveTopics(files, today);
+        const inactive = opts?.includeInactive ? new Map() : inactiveTopics(files, today);
         for (const [name, text] of Object.entries(files)) {
             if (inactive.has(name))
                 continue;
@@ -154,5 +154,5 @@ export function searchTopicsAcross(dirs, query, opts) {
     const limit = Math.max(0, opts?.limit ?? DEFAULT_LIMIT);
     if (limit === 0)
         return [];
-    return collectUniqueHits(dirs, limit, (d) => searchTopics(d, query, { limit }));
+    return collectUniqueHits(dirs, limit, (d) => searchTopics(d, query, { limit, includeInactive: opts?.includeInactive }));
 }

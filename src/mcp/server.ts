@@ -18,6 +18,7 @@ import {
 	type JsonRpcId,
 	type JsonRpcRequest,
 } from "./protocol.ts";
+import { createMcpCache } from "./cache.ts";
 import { handleToolCall, MCP_TOOLS, type McpSearchCache } from "./tools.ts";
 
 export interface McpServerOptions {
@@ -177,7 +178,7 @@ export function createMcpHandler(opts?: {
 }) {
 	const defaultCwd = opts?.defaultCwd ?? process.cwd();
 	const resolver = opts?.resolver ?? createPathResolver(30_000);
-	const cache = opts?.cache;
+	const cache = opts?.cache ?? createMcpCache();
 	const version = opts?.version ?? packageVersion();
 
 	return function handleLine(rawLine: string): string | null {

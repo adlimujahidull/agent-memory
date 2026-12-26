@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { auditDir, renderReport } from "./core/audit.ts";
 import { bootstrapMemoryHome } from "./core/bootstrap.ts";
@@ -18,6 +17,7 @@ import { runInit } from "./commands/init.ts";
 import { runRemove } from "./commands/remove.ts";
 import { runDoctor, runStatus } from "./commands/doctor.ts";
 import { runMcpServer } from "./mcp/server.ts";
+import { packageVersion } from "./core/version.ts";
 import { printMcpConfig } from "./mcp/config.ts";
 
 const RECALL_LIMIT = 2;
@@ -528,12 +528,7 @@ async function main(): Promise<number> {
 		}
 		case "--version":
 		case "-v": {
-			let version = "0.4.0";
-			try {
-				const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf-8")) as { version?: string };
-				if (pkg.version) version = pkg.version;
-			} catch { /* installed bin copy without package.json */ }
-			console.log(version);
+			console.log(packageVersion());
 			return 0;
 		}
 		default:

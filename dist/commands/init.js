@@ -13,6 +13,7 @@ import * as antigravity from "../harnesses/antigravity.js";
 import * as claudeCode from "../harnesses/claude-code.js";
 import * as codex from "../harnesses/codex.js";
 import * as opencode from "../harnesses/opencode.js";
+import { previewMcpWiring, wireMcp } from "../mcp/config.js";
 export const ADAPTERS = [
     { name: "claude-code", detect: claudeCode.detect, install: claudeCode.install },
     { name: "codex", detect: codex.detect, install: codex.install },
@@ -111,7 +112,7 @@ function previewLegacyHomes() {
         console.log(`would NOT move ${c.from} — target already exists: ${c.to} (resolve manually)`);
 }
 /** Emit what install WOULD wire — no writes, no side effects. */
-function printPlan(names, root) {
+function printPlan(names, root, mcp) {
     const m = markers(MARKER_TAG, "html");
     // Single source of truth for the claude-code command: the same
     // commandString() the installer wires (env-baked, node-binary-baked, quoted).
@@ -148,6 +149,11 @@ function printPlan(names, root) {
         else {
             console.log(`(no print plan for ${name})`);
         }
+        if (mcp) {
+            const preview = previewMcpWiring(name, root);
+            if (preview)
+                console.log(preview);
+        }
     }
 }
 export async function runInit(opts) {
@@ -177,7 +183,7 @@ export async function runInit(opts) {
             console.error(resolved);
             return 2;
         }
-        printPlan(resolved, root);
+        printPlan(resolved, root, opts.mcp);
         return 0;
     }
     // 3. Adopt any legacy memory homes first, so install sees the final layout.
@@ -222,6 +228,11 @@ export async function runInit(opts) {
             const r = a.install({ root, yes: opts.yes, adoptLegacy: opts.adoptLegacy });
             for (const line of r.lines)
                 console.log(`${name}: ${line}`);
+            if (opts.mcp) {
+                const mr = wireMcp(name, root);
+                for (const line of mr.lines)
+                    console.log(`${name}: ${line}`);
+            }
         }
         catch (err) {
             console.error(`init failed while installing ${name}: ${err.message}`);
