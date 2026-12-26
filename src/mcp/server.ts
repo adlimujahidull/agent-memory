@@ -19,7 +19,7 @@ export interface McpServerOptions {
 	output?: NodeJS.WritableStream;
 }
 
-const DEFAULT_VERSION = "0.3.0";
+const DEFAULT_VERSION = "0.4.0";
 
 export function createMcpHandler(opts?: {
 	defaultCwd?: string;
