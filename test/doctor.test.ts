@@ -204,7 +204,7 @@ function changedPaths(before: Map<string, string>, after: Map<string, string>): 
 test("doctor is read-only: no legacy-home migration and no scratchpad rotation (text and --json)", () => {
 	const { home, root, env } = t();
 	assert.equal(initAll(env).status, 0, "init failed");
-	const project = realpathSync(mkdtempSync(join(tmpdir(), "hm-doctor-proj-")));
+	const project = realpathSync.native(mkdtempSync(join(tmpdir(), "hm-doctor-proj-")));
 	seedMemory(root, project);
 	// An old scratchpad entry: TTL rotation would delete it.
 	const scratch = join(root, "projects", project.replace(/[^a-zA-Z0-9]/g, "-"), "memory", "scratchpad");
@@ -241,7 +241,7 @@ test("doctor warns (warn: true, exit 0) when both canonical and raw split memory
 	const { root, env } = t();
 	assert.equal(initAll(env).status, 0, "init failed");
 
-	const base = realpathSync(mkdtempSync(join(tmpdir(), "hm-doctor-split-")));
+	const base = realpathSync.native(mkdtempSync(join(tmpdir(), "hm-doctor-split-")));
 	const repo = join(base, "repo");
 	mkdirSync(repo, { recursive: true });
 	assert.equal(spawnSync("git", ["init"], { cwd: repo, encoding: "utf-8" }).status, 0);

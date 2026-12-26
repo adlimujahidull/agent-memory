@@ -154,7 +154,7 @@ test("re-init migrates legacy harness-memory config + AGENTS.md blocks to the ag
 	install({ root: join(root, ".agent-memory") });
 	const cfgAfter = readFileSync(cfg, "utf-8");
 	assert.equal(cfgAfter, 'model = "x"\n');
-	assert.ok(readFileSync(join(root, ".codex", "hooks.json"), "utf-8").includes(join(root, ".agent-memory", "bin")));
+	assert.ok(JSON.parse(readFileSync(join(root, ".codex", "hooks.json"), "utf-8")).hooks.SessionStart[0].hooks[0].command.includes(join(root, ".agent-memory", "bin")));
 	const mdAfter = readFileSync(md, "utf-8");
 	assert.ok(mdAfter.includes("# BEGIN agent-memory"));
 	assert.ok(!mdAfter.includes("BEGIN harness-memory"));

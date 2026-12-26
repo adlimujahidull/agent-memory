@@ -23,7 +23,7 @@ function git(cwd: string, args: string[]): void {
 }
 
 function makeTempGitRepo(): string {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), "hm-git-")));
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), "hm-git-")));
   const repo = join(base, "repo");
   mkdirSync(repo, { recursive: true });
   git(repo, ["init"]);
@@ -103,7 +103,7 @@ test("canonicalProjectDir resolves non-existent paths, symlinks, subdirs, and gi
   assert.equal(canonicalProjectDir("/tmp/does-not-exist-am-test"), resolve("/tmp/does-not-exist-am-test"));
 
   // Non-git directory + symlink
-  const nonGitBase = realpathSync(mkdtempSync(join(tmpdir(), "hm-nongit-")));
+  const nonGitBase = realpathSync.native(mkdtempSync(join(tmpdir(), "hm-nongit-")));
   const nonGitDir = join(nonGitBase, "dir");
   const nonGitLink = join(nonGitBase, "link");
   mkdirSync(nonGitDir, { recursive: true });
@@ -260,7 +260,7 @@ test("canonicalProjectDir and memoryHomeFor handle nested git repos, separate-gi
   assert.equal(canonicalProjectDir(outer), outer);
 
   // Separate git-dir (common-dir basename !== '.git') exercises --show-toplevel fallback
-  const sepBase = realpathSync(mkdtempSync(join(tmpdir(), "hm-sepgit-")));
+  const sepBase = realpathSync.native(mkdtempSync(join(tmpdir(), "hm-sepgit-")));
   const sepRepo = join(sepBase, "work");
   const sepGitDir = join(sepBase, "git-metadata");
   git(sepBase, ["init", "--separate-git-dir", sepGitDir, sepRepo]);

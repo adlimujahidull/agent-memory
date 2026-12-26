@@ -13,7 +13,9 @@ export function withFileLock(path, fn) {
             break;
         }
         catch (err) {
-            if (err.code !== "EEXIST")
+            const code = err.code;
+            const retryable = code === "EEXIST" || (process.platform === "win32" && (code === "EPERM" || code === "EACCES" || code === "EBUSY"));
+            if (!retryable)
                 throw err;
         }
         try {
@@ -59,7 +61,20 @@ export function atomicWriteFileSync(path, data) {
         }
         if (mode !== undefined && process.platform !== "win32")
             chmodSync(tmp, mode); // umask must not alter an existing file's mode
-        renameSync(tmp, real);
+        for (let attempt = 0;; attempt++) {
+            try {
+                renameSync(tmp, real);
+                break;
+            }
+            catch (err) {
+                const code = err.code;
+                if (process.platform === "win32" && (code === "EPERM" || code === "EBUSY" || code === "EACCES") && attempt < 20) {
+                    Atomics.wait(SLEEP_CELL, 0, 0, 5);
+                    continue;
+                }
+                throw err;
+            }
+        }
         committed = true;
     }
     finally {

@@ -10,7 +10,7 @@ export function slug(cwd: string): string {
 
 function safeRealpath(p: string): string {
 	try {
-		return realpathSync(p);
+		return realpathSync.native(p);
 	} catch {
 		return resolve(p);
 	}
