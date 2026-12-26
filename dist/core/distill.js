@@ -163,15 +163,6 @@ export function buildDistillPlan(memoryDir, now = new Date()) {
         };
     });
 }
-function splitLessonSections(content) {
-    const idx = content.search(/\n## /);
-    if (idx < 0)
-        return { header: content.trimEnd(), sections: [] };
-    const header = content.slice(0, idx).trimEnd();
-    const body = content.slice(idx + 1).trim();
-    const sections = body.split(/\n(?=## )/).map((s) => s.trim()).filter(Boolean);
-    return { header, sections };
-}
 /**
  * Post-session consolidation ("dreaming" loop): promote resolved recurring failures
  * into a single bounded `lessons-learned.md` file (FIFO cap, protecting manual edits).
@@ -184,66 +175,36 @@ export function consolidateLessons(memoryDir, opts) {
     const maxLessons = opts?.maxLessons ?? MAX_CONSOLIDATED_LESSONS;
     const { sessions, candidates } = loadDistillContext(memoryDir);
     const resolved = candidates.filter((c) => c.kind === "resolution-pair");
-    if (resolved.length === 0) {
+    if (resolved.length === 0)
         return { file: null, added: [], evicted: 0, total: 0, skippedReason: "no-candidates" };
-    }
     const filePath = join(memoryDir, LESSONS_FILE);
     let existing = "";
     try {
         existing = readFileSync(filePath, "utf-8");
     }
     catch { /* new file */ }
-    const today = now.toISOString().slice(0, 10);
-    const { header, sections } = existing
-        ? splitLessonSections(existing)
-        : {
-            header: [
-                "---",
-                "name: lessons-learned",
-                'description: "Auto-consolidated lessons from recurring resolved failures"',
-                "tags:",
-                "  - type/feedback",
-                "metadata:",
-                "  node_type: memory",
-                "  type: feedback",
-                `  modified: ${today}`,
-                `source: ${resolved[0].pointer}`,
-                "---",
-                "",
-                "# Lessons Learned",
-            ].join("\n"),
-            sections: [],
-        };
-    const next = [...sections];
+    const cut = existing.search(/\n## /);
+    const header = existing
+        ? (cut < 0 ? existing : existing.slice(0, cut)).trimEnd()
+        : `---\nname: lessons-learned\ndescription: "Auto-consolidated lessons from recurring resolved failures"\ntags:\n  - type/feedback\nmetadata:\n  node_type: memory\n  type: feedback\n  modified: ${now.toISOString().slice(0, 10)}\nsource: ${resolved[0].pointer}\n---\n\n# Lessons Learned`;
+    const next = existing && cut >= 0 ? existing.slice(cut + 1).trim().split(/\n(?=## )/).map((s) => s.trim()).filter(Boolean) : [];
     const added = [];
     let evicted = 0;
     for (const c of resolved) {
         if (next.length >= maxLessons) {
-            const evictIdx = next.findIndex((s) => s.includes(AUTO_STATUS));
-            if (evictIdx < 0)
-                break; // all existing entries are user-protected
-            next.splice(evictIdx, 1);
+            const idx = next.findIndex((s) => s.includes(AUTO_STATUS));
+            if (idx < 0)
+                break;
+            next.splice(idx, 1);
             evicted++;
         }
         const sig = c.signature.replace(/[\r\n]+/g, " ").trim();
         const cmd = findMatchingEntry(sessions, c.signature)?.command;
-        next.push([
-            `## ${sig}`,
-            `- seen: ${c.sessions} sessions · source: \`${c.pointer}\``,
-            ...(cmd ? [`- command: \`${cmd.replace(/`/g, "'")}\``] : []),
-            AUTO_STATUS,
-        ].join("\n"));
+        next.push(`## ${sig}\n- seen: ${c.sessions} sessions · source: \`${c.pointer}\`${cmd ? `\n- command: \`${cmd.replace(/`/g, "'")}\`` : ""}\n${AUTO_STATUS}`);
         added.push(sig);
     }
-    if (added.length === 0) {
+    if (added.length === 0)
         return { file: null, added: [], evicted: 0, total: next.length, skippedReason: "cap-protected" };
-    }
-    const content = `${header}\n\n${next.join("\n\n")}\n`;
-    writeMemoryFileInDir(memoryDir, {
-        file: LESSONS_FILE,
-        content,
-        indexLine: LESSONS_INDEX_LINE,
-        now,
-    });
+    writeMemoryFileInDir(memoryDir, { file: LESSONS_FILE, content: `${header}\n\n${next.join("\n\n")}\n`, indexLine: LESSONS_INDEX_LINE, now });
     return { file: filePath, added, evicted, total: next.length };
 }

@@ -112,21 +112,16 @@ function fitIndex(indexText, dir, max) {
     if (indexText.length <= max)
         return [indexText, 0, false];
     const lines = indexText.split(/\r?\n/);
-    const firstBullet = lines.findIndex((l) => l.trimStart().startsWith("- "));
-    if (firstBullet < 0) {
+    const first = lines.findIndex((l) => l.trimStart().startsWith("- "));
+    if (first < 0) {
         const [t, tr] = fitText(indexText, max);
         return [t, 0, tr];
     }
-    const preamble = lines.slice(0, firstBullet).join("\n").trimEnd();
-    const ranked = lines
-        .slice(firstBullet)
-        .filter((l) => l.trimStart().startsWith("- "))
-        .map((line, order) => {
-        const file = line.match(/\]\(([^)]+\.md)\)/)?.[1];
-        const modified = file ? (parseModified(readIfExists(join(dir, file)) ?? "") ?? "") : "";
-        return { line, order, pinned: /keep this file current/i.test(line), modified };
-    })
-        .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.modified.localeCompare(a.modified) || a.order - b.order);
+    const preamble = lines.slice(0, first).join("\n").trimEnd();
+    const ranked = lines.slice(first).filter((l) => l.trimStart().startsWith("- ")).map((line, order) => {
+        const f = line.match(/\]\(([^)]+\.md)\)/)?.[1];
+        return { line, order, pinned: /keep this file current/i.test(line), modified: f ? (parseModified(readIfExists(join(dir, f)) ?? "") ?? "") : "" };
+    }).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.modified.localeCompare(a.modified) || a.order - b.order);
     const note = (n) => `\n… (+${n} more topic(s) omitted to fit budget; use agent-memory search or memory_read)`;
     const kept = [];
     let used = preamble ? preamble.length + 1 : 0;
@@ -139,8 +134,7 @@ function fitIndex(indexText, dir, max) {
         used += add;
     }
     const omitted = ranked.length - kept.length;
-    const raw = [preamble, kept.join("\n")].filter(Boolean).join("\n").trimEnd() + (omitted > 0 ? note(omitted) : "");
-    const [final, tr] = fitText(raw, max);
+    const [final, tr] = fitText([preamble, kept.join("\n")].filter(Boolean).join("\n").trimEnd() + (omitted > 0 ? note(omitted) : ""), max);
     return [final, omitted, tr || omitted > 0];
 }
 /** Read NOW.md, MEMORY.md, kickoff pointer, and global digest under a strict priority-ranked character budget. */
@@ -158,9 +152,9 @@ export function readMemoryContext(cwd, opts) {
         const rendered = "No persistent memory home found for this project or global scope.";
         return { projectDir, globalDir, now, index, kickoff, globalNow, globalIndex, rendered, budgetChars, usedChars: rendered.length, truncated: false, omittedTopics: 0 };
     }
-    const projectHeader = projectDir ? `# Project Memory (${projectDir})` : null;
-    const globalHeader = globalDir ? `# Global Memory (${globalDir})` : null;
-    let remaining = budgetChars - (projectHeader ? projectHeader.length + 2 : 0) - (globalHeader ? globalHeader.length + 2 : 0);
+    const pHdr = projectDir ? `# Project Memory (${projectDir})` : null;
+    const gHdr = globalDir ? `# Global Memory (${globalDir})` : null;
+    let remaining = budgetChars - (pHdr ? pHdr.length + 2 : 0) - (gHdr ? gHdr.length + 2 : 0);
     let truncated = false;
     let omittedTopics = 0;
     const take = (header, body, indexDir) => {
@@ -173,39 +167,27 @@ export function readMemoryContext(cwd, opts) {
                 omittedTopics += body.split(/\r?\n/).filter((l) => l.trimStart().startsWith("- ")).length;
             return null;
         }
-        let text;
-        if (indexDir) {
-            const [t, omitted, tr] = fitIndex(body.trim(), indexDir, bodyBudget);
-            text = t;
-            omittedTopics += omitted;
-            truncated ||= tr;
-        }
-        else {
-            const [t, tr] = fitText(body.trim(), bodyBudget);
-            text = t;
-            truncated ||= tr;
-        }
-        const block = `${header}\n\n${text}`;
+        const [finalText, finalOmitted, finalTr] = indexDir
+            ? fitIndex(body.trim(), indexDir, bodyBudget)
+            : (([t, tr]) => [t, 0, tr])(fitText(body.trim(), bodyBudget));
+        omittedTopics += finalOmitted;
+        truncated ||= finalTr;
+        const block = `${header}\n\n${finalText}`;
         remaining -= block.length + 2;
         return block;
     };
-    // Budget allocation priority: P1 kickoff -> P2 project NOW -> P3 global -> P4 project MEMORY index
-    const kickoffBlock = take("## Last-session handoff", kickoff);
-    const nowBlock = take("## NOW.md (current state digest)", now);
-    const globalNowBlock = take("## Global NOW.md (cross-project digest)", globalNow);
-    const globalIndexBlock = take("## Global MEMORY.md (cross-project index)", globalIndex, globalDir ?? undefined);
-    const indexBlock = take("## MEMORY.md (memory index)", index, projectDir ?? undefined);
+    const [kickoffBlock, nowBlock, globalNowBlock, globalIndexBlock, indexBlock] = [
+        take("## Last-session handoff", kickoff),
+        take("## NOW.md (current state digest)", now),
+        take("## Global NOW.md (cross-project digest)", globalNow),
+        take("## Global MEMORY.md (cross-project index)", globalIndex, globalDir ?? undefined),
+        take("## MEMORY.md (memory index)", index, projectDir ?? undefined),
+    ];
     const parts = [];
-    if (projectHeader) {
-        parts.push(projectHeader, ...[kickoffBlock, nowBlock, indexBlock].filter((b) => b !== null));
-        if (!now && !index && !kickoff)
-            parts.push("(project memory directory exists but NOW.md and MEMORY.md are empty/missing)");
-    }
-    if (globalHeader) {
-        parts.push(globalHeader, ...[globalNowBlock, globalIndexBlock].filter((b) => b !== null));
-        if (!globalNow && !globalIndex)
-            parts.push("(global memory directory exists but NOW.md and MEMORY.md are empty/missing)");
-    }
+    if (pHdr)
+        parts.push(pHdr, ...[kickoffBlock, nowBlock, indexBlock].filter((b) => b !== null), ...(!now && !index && !kickoff ? ["(project memory directory exists but NOW.md and MEMORY.md are empty/missing)"] : []));
+    if (gHdr)
+        parts.push(gHdr, ...[globalNowBlock, globalIndexBlock].filter((b) => b !== null), ...(!globalNow && !globalIndex ? ["(global memory directory exists but NOW.md and MEMORY.md are empty/missing)"] : []));
     const rendered = parts.join("\n\n").trimEnd();
     return { projectDir, globalDir, now, index, kickoff, globalNow, globalIndex, rendered, budgetChars, usedChars: rendered.length, truncated, omittedTopics };
 }
