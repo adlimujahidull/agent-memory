@@ -1,14 +1,19 @@
 # agent-memory
 
 [![CI](https://github.com/plaah/agent-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/plaah/agent-memory/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/plaah/agent-memory)](https://github.com/plaah/agent-memory/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Give every coding agent you use one shared, persistent project memory. **pi**, **Claude Code**, **Codex**, **opencode**, and **Antigravity** all read and write the same per-project markdown home (`~/.agent-memory/projects/<slug>/memory`), so context learned in one tool carries over to the next.
+**Stop re-explaining your codebase every time you switch coding agents.**
 
-- **Zero runtime dependencies** — plain markdown files and a lightweight Node.js CLI.
-- **Shared & per-project** — each repo gets its own memory home (with optional global memory across projects).
-- **Automatic failure-learning** — captures recurring command/tool failures, writes session handoffs, and surfaces known fixes when errors recur.
-- **Local & private** — everything stays on disk; no network calls, and secrets are automatically redacted.
-- **Reversible** — one command unwires every hook and config edit without ever deleting your notes.
+`agent-memory` gives **Claude Code**, **Codex**, **opencode**, **Antigravity**, and **pi** one shared, local-first memory home (`~/.agent-memory/projects/<slug>/memory`). Context, architecture decisions, and hard-won debugging fixes learned in one agent carry straight into the next — via native **MCP (`2025-06-18`)**, lifecycle hooks, and plain Markdown files.
+
+- **One memory, five agents** — shared per-project memory (with git worktree/subdirectory canonicalization) plus optional cross-project global memory.
+- **Native MCP v2 + Hooks (`init --mcp`)** — auto-wires both lifecycle hooks and a `2025-06-18` stdio MCP server with `readOnlyHint` auto-approval, `memory://` resources, and built-in workflow prompts.
+- **Sub-millisecond runtime, zero dependencies** — pure-JS git root resolution (~0.06 ms) and an `mtime`-validated in-memory BM25-lite cache (~0.2 ms across 50 topics), with zero external dependencies, databases, or background daemons.
+- **Self-maintaining failure-learning** — captures recurring command/tool failures, writes session handoffs, recalls known fixes when errors recur, and auto-consolidates resolved lessons into `lessons-learned.md`.
+- **Bounded context & hygiene** — strict priority-ranked context budget (`AGENT_MEMORY_MAX_CHARS`), `valid_until` / `supersedes` expiry, BM25-lite + recency search, and `doctor` health audits so memory never rots or bloats your prompt.
+- **Local-first, cross-platform & reversible** — plain human-editable Markdown on macOS, Linux, and Windows; zero network calls, automatic secret redaction, and `remove` cleanly reverts every config edit without ever deleting your notes.
 
 ## Requirements
 
