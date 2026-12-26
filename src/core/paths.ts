@@ -9,135 +9,77 @@ export function slug(cwd: string): string {
 }
 
 function safeRealpath(p: string): string {
-	try {
-		return realpathSync.native(p);
-	} catch {
-		return resolve(p);
-	}
+	try { return realpathSync.native(p); } catch { return resolve(p); }
+}
+
+function gitRevParse(cwd: string, args: string[]): string | null {
+	const res = spawnSync("git", ["rev-parse", ...args], { cwd, encoding: "utf-8", timeout: 5000 });
+	return res.status === 0 && res.stdout.trim() ? res.stdout.trim() : null;
 }
 
 function canonicalProjectDirViaGit(real: string): string {
-	const commonRes = spawnSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
-		cwd: real,
-		encoding: "utf-8",
-		timeout: 5000,
-	});
-	if (commonRes.status === 0 && commonRes.stdout.trim()) {
-		const common = commonRes.stdout.trim();
-		if (basename(common) === ".git") {
-			return safeRealpath(dirname(common));
-		}
-		const topRes = spawnSync("git", ["rev-parse", "--show-toplevel"], {
-			cwd: real,
-			encoding: "utf-8",
-			timeout: 5000,
-		});
-		if (topRes.status === 0 && topRes.stdout.trim()) {
-			return safeRealpath(topRes.stdout.trim());
-		}
-	}
-	return real;
+	const common = gitRevParse(real, ["--path-format=absolute", "--git-common-dir"]);
+	if (!common) return real;
+	if (basename(common) === ".git") return safeRealpath(dirname(common));
+	const top = gitRevParse(real, ["--show-toplevel"]);
+	return top ? safeRealpath(top) : real;
 }
 
 const GITDIR_LINE_RE = /^gitdir:\s*(.+?)\s*$/;
 
-/**
- * Resolve `cwd` to its canonical project root:
- * 1. Follow symlinks via `realpathSync` (falling back to `resolve` if missing).
- * 2. If `GIT_DIR` is set in the environment, fall back to `git rev-parse`.
- * 3. Otherwise walk up from `real` looking for `.git` in pure JS (zero subprocesses):
- *    - `.git` directory → repo root (`safeRealpath(dir)`).
- *    - `.git` file (`gitdir: <path>`) → resolve `<gitdir>/commondir`; if its
- *      basename is `.git`, return `safeRealpath(dirname(common))` (worktrees),
- *      otherwise return `safeRealpath(dir)` (submodules / separate-git-dir).
- */
+/** Resolve `cwd` to its canonical project root (symlinks, git worktrees, subdirs) in pure JS, falling back to `git` only when `GIT_DIR` is set. */
 export function canonicalProjectDir(cwd: string): string {
 	const real = safeRealpath(cwd);
-	if (process.env.GIT_DIR) {
-		return canonicalProjectDirViaGit(real);
-	}
-	try {
-		if (!statSync(real).isDirectory()) return real;
-	} catch {
-		return real;
-	}
+	if (process.env.GIT_DIR) return canonicalProjectDirViaGit(real);
+	try { if (!statSync(real).isDirectory()) return real; } catch { return real; }
 
-	let cur = real;
-	while (true) {
+	for (let cur = real; ; cur = dirname(cur)) {
 		const dotGit = join(cur, ".git");
-		let st: ReturnType<typeof statSync> | null = null;
 		try {
-			st = statSync(dotGit);
-		} catch {
-			st = null;
-		}
-		if (st) {
-			if (st.isDirectory()) {
-				return safeRealpath(cur);
-			}
+			const st = statSync(dotGit);
+			if (st.isDirectory()) return safeRealpath(cur);
 			if (st.isFile()) {
-				try {
-					const firstLine = readFileSync(dotGit, "utf-8").split(/\r?\n/, 1)[0] ?? "";
-					const m = firstLine.match(GITDIR_LINE_RE);
-					if (m) {
-						const gitdir = resolve(cur, m[1]);
-						try {
-							const commonRaw = readFileSync(join(gitdir, "commondir"), "utf-8").trim();
-							if (commonRaw) {
-								const common = resolve(gitdir, commonRaw);
-								if (basename(common) === ".git") {
-									return safeRealpath(dirname(common));
-								}
-							}
-						} catch {
-							// No commondir (e.g. submodule or --separate-git-dir)
+				const m = (readFileSync(dotGit, "utf-8").split(/\r?\n/, 1)[0] ?? "").match(GITDIR_LINE_RE);
+				if (m) {
+					const gitdir = resolve(cur, m[1]);
+					try {
+						const commonRaw = readFileSync(join(gitdir, "commondir"), "utf-8").trim();
+						if (commonRaw) {
+							const common = resolve(gitdir, commonRaw);
+							if (basename(common) === ".git") return safeRealpath(dirname(common));
 						}
-						return safeRealpath(cur);
-					}
-				} catch {
-					// Unreadable .git file; fall through to walk up
+					} catch {}
+					return safeRealpath(cur);
 				}
 			}
-		}
-		const parent = dirname(cur);
-		if (parent === cur) return real;
-		cur = parent;
+		} catch {}
+		if (dirname(cur) === cur) return real;
 	}
 }
 
 export function homeRoot(): string {
-	// resolve() the override: a relative value would bake per-cwd paths into
-	// every wired config and silently fragment memory across directories.
-	return process.env.AGENT_MEMORY_HOME
-		? resolve(process.env.AGENT_MEMORY_HOME)
-		: join(homedir(), ".agent-memory");
+	// resolve() prevents relative overrides from fragmenting memory across cwds.
+	return process.env.AGENT_MEMORY_HOME ? resolve(process.env.AGENT_MEMORY_HOME) : join(homedir(), ".agent-memory");
 }
 
-function rawMemoryHomeFor(cwd: string): string {
-	return join(homeRoot(), "projects", slug(cwd), "memory");
-}
+const rawMemoryHomeFor = (cwd: string): string => join(homeRoot(), "projects", slug(cwd), "memory");
 
 export function memoryHomeFor(cwd: string): string {
-	return join(homeRoot(), "projects", slug(canonicalProjectDir(cwd)), "memory");
+	return rawMemoryHomeFor(canonicalProjectDir(cwd));
 }
 
 export function existingMemoryHomeFor(cwd: string): string | null {
 	const dir = memoryHomeFor(cwd);
 	if (existsSync(dir)) return dir;
-	// Backwards compatibility with pre-existing non-canonical memory homes.
 	const raw = rawMemoryHomeFor(cwd);
 	return existsSync(raw) ? raw : null;
 }
 
-/**
- * Detect split memory directories where both the canonical repo memory home
- * and a raw symlink/worktree/subdir memory home exist as distinct paths.
- */
+/** Detect split memory dirs where both canonical and raw symlink/worktree/subdir homes exist. */
 export function findSplitMemoryAlias(cwd: string): { canonical: string; raw: string } | null {
 	const canonical = memoryHomeFor(cwd);
 	const raw = rawMemoryHomeFor(cwd);
-	if (canonical === raw) return null;
-	return existsSync(canonical) && existsSync(raw) ? { canonical, raw } : null;
+	return canonical !== raw && existsSync(canonical) && existsSync(raw) ? { canonical, raw } : null;
 }
 
 export function globalMemoryHome(): string {
@@ -156,37 +98,27 @@ export interface PathResolver {
 	clear(): void;
 }
 
-/**
- * Create a TTL-cached path resolver for long-running processes (e.g. MCP server)
- * so repeated calls for the same `cwd` do not fork `git rev-parse` on every request.
- */
+/** Create a TTL-cached path resolver for long-running processes (e.g. MCP server). */
 export function createPathResolver(ttlMs = 30_000): PathResolver {
 	const cache = new Map<string, { value: string; expiresAt: number }>();
-
-	function resolveCanonical(cwd: string): string {
+	const resolveCanonical = (cwd: string): string => {
 		const now = Date.now();
 		const hit = cache.get(cwd);
 		if (hit && hit.expiresAt > now) return hit.value;
 		const value = canonicalProjectDir(cwd);
 		cache.set(cwd, { value, expiresAt: now + ttlMs });
 		return value;
-	}
-
-	function resolveMemoryHome(cwd: string): string {
-		return join(homeRoot(), "projects", slug(resolveCanonical(cwd)), "memory");
-	}
-
-	function resolveExistingMemoryHome(cwd: string): string | null {
-		const dir = resolveMemoryHome(cwd);
-		if (existsSync(dir)) return dir;
-		const raw = rawMemoryHomeFor(cwd);
-		return existsSync(raw) ? raw : null;
-	}
-
+	};
+	const resolveMemoryHome = (cwd: string): string => rawMemoryHomeFor(resolveCanonical(cwd));
 	return {
 		canonicalProjectDir: resolveCanonical,
 		memoryHomeFor: resolveMemoryHome,
-		existingMemoryHomeFor: resolveExistingMemoryHome,
+		existingMemoryHomeFor(cwd: string): string | null {
+			const dir = resolveMemoryHome(cwd);
+			if (existsSync(dir)) return dir;
+			const raw = rawMemoryHomeFor(cwd);
+			return existsSync(raw) ? raw : null;
+		},
 		clear: () => cache.clear(),
 	};
 }
@@ -199,9 +131,7 @@ export function legacyHomeFor(cwd: string): string {
 export function findLegacyHomes(): string[] {
 	const base = join(homedir(), ".claude", "projects");
 	try {
-		return readdirSync(base)
-			.map((s) => join(base, s, "memory"))
-			.filter((d) => existsSync(d));
+		return readdirSync(base).map((s) => join(base, s, "memory")).filter((d) => existsSync(d));
 	} catch {
 		return [];
 	}
