@@ -230,3 +230,26 @@ test("searchTopics: newer topic outranks equally-matching older topic via recenc
 	equal(hits[1].file, "a-old.md");
 	ok((hits[0].score ?? 0) > (hits[1].score ?? 0));
 });
+
+test("searchTopics: skips expired and superseded topics", () => {
+	const dir = mkdtempSync(join(tmpdir(), "am-search-inactive-"));
+	writeFileSync(
+		join(dir, "expired.md"),
+		"---\nname: expired\nmetadata:\n  modified: 2020-01-01\n  valid_until: 2020-01-01\n---\n\n# Legacy\n\nquantum flux capacitor.\n",
+		"utf-8",
+	);
+	writeFileSync(
+		join(dir, "old.md"),
+		"---\nname: old\nmetadata:\n  modified: 2025-01-01\n---\n\n# Old\n\nquantum flux capacitor.\n",
+		"utf-8",
+	);
+	writeFileSync(
+		join(dir, "current.md"),
+		"---\nname: current\nmetadata:\n  modified: 2026-01-01\n  supersedes: old.md\n---\n\n# Current\n\nquantum flux capacitor.\n",
+		"utf-8",
+	);
+
+	const hits = searchTopics(dir, "quantum flux capacitor");
+	equal(hits.length, 1);
+	equal(hits[0].file, "current.md");
+});

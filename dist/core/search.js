@@ -3,7 +3,7 @@
  *  Stage 2 (embeddings) only on the spec's trigger conditions. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ageDays, parseModified } from "./audit.js";
+import { ageDays, inactiveTopics, parseModified } from "./audit.js";
 import { collectUniqueHits, topicFiles } from "./recall.js";
 const DEFAULT_LIMIT = 10;
 const MAX_LINE = 160;
@@ -96,14 +96,19 @@ export function searchTopics(memoryDir, query, opts) {
         const candidates = [];
         let totalSections = 0;
         let totalDl = 0;
+        const files = {};
         for (const name of topicFiles(memoryDir)) {
-            let text;
             try {
-                text = readFileSync(join(memoryDir, name), "utf-8");
+                files[name] = readFileSync(join(memoryDir, name), "utf-8");
             }
             catch {
                 continue;
             }
+        }
+        const inactive = inactiveTopics(files, today);
+        for (const [name, text] of Object.entries(files)) {
+            if (inactive.has(name))
+                continue;
             const recency = recencyBoost(text, today);
             for (const section of splitSections(text)) {
                 const sectionLower = (section.headingLine ? `${section.headingLine}\n${section.lines.join("\n")}` : section.lines.join("\n")).toLowerCase();
