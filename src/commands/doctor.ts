@@ -9,6 +9,7 @@ import * as antigravity from "../harnesses/antigravity.ts";
 import * as claudeCode from "../harnesses/claude-code.ts";
 import * as codex from "../harnesses/codex.ts";
 import * as opencode from "../harnesses/opencode.ts";
+import { checkMcp } from "../mcp/config.ts";
 
 export interface Check { name: string; ok: boolean; detail?: string; /** ok but worth a look: shown as ⚠, exit code unaffected */ warn?: boolean }
 
@@ -111,7 +112,12 @@ export async function runDoctor(opts: { json?: boolean }): Promise<number> {
 
 	// 3. Wiring checks for every DETECTED harness (read-only over adapters).
 	const root = homeRoot();
-	const checks = HARNESS_CHECKS.filter((a) => a.detect()).map((a) => ({ harness: a.name, checks: a.checks({ root }) }));
+	const checks = HARNESS_CHECKS.filter((a) => a.detect()).map((a) => {
+		const list = a.checks({ root });
+		const mcp = checkMcp(a.name, root);
+		if (mcp) list.push(mcp);
+		return { harness: a.name, checks: list };
+	});
 	const splitAlias = findSplitMemoryAlias(process.cwd());
 	if (splitAlias) {
 		checks.push({
@@ -200,6 +206,8 @@ export async function runStatus(): Promise<number> {
 	}
 	for (const a of HARNESS_CHECKS.filter((x) => x.detect())) {
 		const checks = a.checks({ root });
+		const mcp = checkMcp(a.name, root);
+		if (mcp) checks.push(mcp);
 		parts.push(`${a.name}: ${harnessStatus(a.name, checks)}`);
 	}
 	console.log(`mem ${healthy}✓ ${problems}⚠${parts.length > 0 ? ` · ${parts.join(" · ")}` : ""}`);

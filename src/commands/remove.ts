@@ -7,6 +7,7 @@ import * as antigravity from "../harnesses/antigravity.ts";
 import * as claudeCode from "../harnesses/claude-code.ts";
 import * as codex from "../harnesses/codex.ts";
 import * as opencode from "../harnesses/opencode.ts";
+import { unwireMcp } from "../mcp/config.ts";
 
 export interface RemoveReport { lines: string[] }
 
@@ -113,6 +114,8 @@ export async function runRemove(opts: { harnesses?: string[]; purgeHome?: boolea
 		try {
 			const r = a.remove({ root });
 			for (const line of r.lines) console.log(`${name}: ${line}`);
+			const mr = unwireMcp(name, root);
+			for (const line of mr.lines) console.log(`${name}: ${line}`);
 		} catch (err) {
 			console.error(`remove failed while unwiring ${name}: ${(err as Error).message}`);
 			return 1;

@@ -132,18 +132,26 @@ When a tool or shell command fails, `agent-memory` automatically captures the fa
 
 ### MCP Server (optional)
 
-`agent-memory` includes a zero-dependency stdio MCP server (`agent-memory mcp`) for any MCP-compatible client. Generate a ready-to-paste config snippet:
+`agent-memory` includes a zero-dependency stdio MCP server (`agent-memory mcp`, protocol `2025-06-18`) with native auto-wiring for **Antigravity**, **Claude Code**, **Codex**, and **opencode**:
 
 ```sh
+# Auto-wire the MCP server alongside hooks for your harnesses
+npx github:plaah/agent-memory#v0.4.0 init --harnesses=claude-code,codex,opencode,antigravity --yes --mcp
+
+# Or print a ready-to-paste config snippet for any other MCP client
 node ~/.agent-memory/bin/cli.js mcp --print-config
 ```
 
-Exposed tools (all accept an optional `cwd` parameter, with `--cwd=<path>` as fallback):
-- `memory_context` — read `NOW.md`, `MEMORY.md`, recent handoff pointer, and global digest under a strict priority-ranked character budget (optional `max_chars`, default `AGENT_MEMORY_MAX_CHARS` or `8000`).
-- `memory_read` — list memory files or read a `.md` file (`project` or `global`).
-- `memory_write` — atomic, file-locked write with auto-bootstrap, `metadata.modified` stamping, and optional `MEMORY.md` index upsert.
-- `memory_search` — section-aware multi-term `AND` search across project and global topics.
-- `memory_maintain` — run `audit`, `distill`, or `bootstrap`.
+`init --mcp` writes only the `"agent-memory"` server entry (preserving all existing MCP servers), `doctor` verifies wired MCP configs and node binaries, and `remove` cleanly unwires them.
+
+- **Tool annotations:** read-only tools are annotated (`readOnlyHint: true`) so clients can auto-approve reads without prompting.
+- **Resources & prompts:** exposes project and global memory files as MCP resources (`memory://...`) along with built-in memory workflow prompts.
+- **Tools** (all accept an optional `cwd` parameter, with `--cwd=<path>` as fallback):
+  - `memory_context` — read `NOW.md`, `MEMORY.md`, recent handoff pointer, and global digest under a strict priority-ranked character budget (optional `max_chars`, default `AGENT_MEMORY_MAX_CHARS` or `8000`).
+  - `memory_read` — list memory files or read a `.md` file (`project` or `global`), including recent `handoffs/` and `scratchpad/` entries.
+  - `memory_write` — atomic, file-locked write or append with auto-bootstrap, auto-frontmatter, `metadata.modified` stamping, and optional `MEMORY.md` index upsert.
+  - `memory_search` — section-aware multi-term `AND` search across project and global topics, plus error-signature recall mode.
+  - `memory_maintain` — run `audit`, `distill`, `consolidate`, `bootstrap`, or `delete`.
 
 ## CLI Reference
 
@@ -153,7 +161,7 @@ agent-memory <command> [flags]
 
 | Command | Description |
 | --- | --- |
-| `init` | Wire detected harnesses (`--harnesses=a,b`, `--yes`, `--print` dry-run, `--bootstrap`, `--adopt-legacy`). |
+| `init` | Wire detected harnesses (`--harnesses=a,b`, `--yes`, `--print` dry-run, `--bootstrap`, `--adopt-legacy`, `--mcp`). |
 | `doctor` / `status` | Read-only health check of memory hygiene, pending migrations, and harness wiring. |
 | `audit [memory-home]` | Run standalone markdown hygiene audit (exit `0` healthy, `1` issues, `2` unreadable). |
 | `bootstrap [cwd]` | Idempotently scaffold `MEMORY.md` and `NOW.md` (`--json`). |
