@@ -1,8 +1,9 @@
 /** Retrieval ladder stage 1 (spec §11): zero-dep section-aware multi-term AND
- *  search over topic files, ranked by heading bonus + term occurrences.
+ *  search over topic files, ranked by BM25-lite + heading bonus + recency boost.
  *  Stage 2 (embeddings) only on the spec's trigger conditions. */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { ageDays, inactiveTopics, parseModified } from "./audit.ts";
 import { collectUniqueHits, topicFiles } from "./recall.ts";
 
 export interface SearchHit {
@@ -23,6 +24,14 @@ const MAX_LINE = 160;
 const HEADING_RE = /^#{1,6}\s+(.+)$/;
 const FENCE_RE = /^(?:```|~~~)/;
 const HEADING_MATCH_BONUS = 3;
+const BM25_K1 = 1.2;
+const BM25_B = 0.75;
+
+function recencyBoost(text: string, today: string): number {
+	const mod = parseModified(text);
+	const age = mod ? ageDays(mod, today) : null;
+	return age === null ? 1 : 1 + 0.15 / (1 + Math.max(0, age) / 30);
+}
 
 function splitSections(text: string): Section[] {
 	const sections: Section[] = [];
@@ -97,36 +106,52 @@ export function searchTopics(memoryDir: string, query: string, opts?: { limit?: 
 		const limit = Math.max(0, opts?.limit ?? DEFAULT_LIMIT);
 		if (limit === 0) return [];
 
-		const hits: SearchHit[] = [];
-		for (const name of topicFiles(memoryDir)) {
-			let text: string;
-			try {
-				text = readFileSync(join(memoryDir, name), "utf-8");
-			} catch {
-				continue;
-			}
-			for (const section of splitSections(text)) {
-				const sectionText = section.headingLine
-					? `${section.headingLine}\n${section.lines.join("\n")}`
-					: section.lines.join("\n");
-				const sectionLower = sectionText.toLowerCase();
-				if (!terms.every((t) => sectionLower.includes(t))) continue;
+		const today = new Date().toISOString().slice(0, 10);
+		const df = new Array<number>(terms.length).fill(0);
+		const candidates: { file: string; section: Section; tfs: number[]; dl: number; recency: number }[] = [];
+		let totalSections = 0;
+		let totalDl = 0;
 
-				const headingLower = (section.heading ?? "").toLowerCase();
-				let score = 0;
-				for (const t of terms) {
-					score += countOccurrences(sectionLower, t);
-					if (headingLower.includes(t)) score += HEADING_MATCH_BONUS;
-				}
-				const hit: SearchHit = {
-					file: name,
-					line: pickSnippetLine(section, terms),
-					score,
-				};
-				if (section.heading) hit.heading = section.heading;
-				hits.push(hit);
+		const files: Record<string, string> = {};
+		for (const name of topicFiles(memoryDir)) {
+			try { files[name] = readFileSync(join(memoryDir, name), "utf-8"); } catch { continue; }
+		}
+		const inactive = inactiveTopics(files, today);
+
+		for (const [name, text] of Object.entries(files)) {
+			if (inactive.has(name)) continue;
+			const recency = recencyBoost(text, today);
+			for (const section of splitSections(text)) {
+				const sectionLower = (section.headingLine ? `${section.headingLine}\n${section.lines.join("\n")}` : section.lines.join("\n")).toLowerCase();
+				const dl = sectionLower.match(/\S+/g)?.length ?? 0;
+				totalSections++;
+				totalDl += dl;
+				const tfs = terms.map((t, i) => {
+					const n = countOccurrences(sectionLower, t);
+					if (n > 0) df[i]++;
+					return n;
+				});
+				if (tfs.every((n) => n > 0)) candidates.push({ file: name, section, tfs, dl, recency });
 			}
 		}
+
+		if (candidates.length === 0) return [];
+		const avgdl = totalDl / totalSections || 1;
+		const idfs = df.map((d) => Math.log(1 + (totalSections - d + 0.5) / (d + 0.5)));
+
+		const hits: SearchHit[] = candidates.map(({ file, section, tfs, dl, recency }) => {
+			const headingLower = (section.heading ?? "").toLowerCase();
+			let score = 0;
+			for (let i = 0; i < terms.length; i++) {
+				const tf = tfs[i];
+				const satTf = (tf * (BM25_K1 + 1)) / (tf + BM25_K1 * (1 - BM25_B + (BM25_B * dl) / avgdl));
+				score += idfs[i] * (satTf + (headingLower.includes(terms[i]) ? HEADING_MATCH_BONUS : 0));
+			}
+			const hit: SearchHit = { file, line: pickSnippetLine(section, terms), score: score * recency };
+			if (section.heading) hit.heading = section.heading;
+			return hit;
+		});
+
 		hits.sort((a, b) => (b.score ?? 0) - (a.score ?? 0));
 		return hits.slice(0, limit);
 	} catch {

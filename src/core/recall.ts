@@ -3,6 +3,7 @@
  *  signature core substring, with a token-overlap fallback for paraphrased notes. */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { inactiveTopics } from "./audit.ts";
 
 export interface RecallHit {
 	file: string;
@@ -101,22 +102,26 @@ export function topicFiles(memoryDir: string): string[] {
 	}
 }
 
-export function findRecall(memoryDir: string, signature: string, opts?: { maxHits?: number }): RecallHit[] {
+export function findRecall(memoryDir: string, signature: string, opts?: { maxHits?: number; today?: string }): RecallHit[] {
 	try {
 		const core = signatureCore(signature);
 		const tokens = tokenizeSignature(signature);
 		if (core.length < MIN_CORE_CHARS && tokens.length < MIN_OVERLAP_TOKENS) return [];
 		const max = opts?.maxHits ?? DEFAULT_MAX_HITS;
-		const hits: RecallHit[] = [];
+		const files: Record<string, string> = {};
 		for (const name of topicFiles(memoryDir)) {
-			if (hits.length >= max) break;
-			let text: string;
 			try {
 				if (!statSync(join(memoryDir, name)).isFile()) continue;
-				text = readFileSync(join(memoryDir, name), "utf-8");
+				files[name] = readFileSync(join(memoryDir, name), "utf-8");
 			} catch {
 				continue;
 			}
+		}
+		const inactive = inactiveTopics(files, opts?.today ?? new Date().toISOString().slice(0, 10));
+		const hits: RecallHit[] = [];
+		for (const [name, text] of Object.entries(files)) {
+			if (hits.length >= max) break;
+			if (inactive.has(name)) continue;
 			const match = matchTopicSignature(text, signature);
 			if (!match) continue;
 			hits.push({ file: name, line: match.line });

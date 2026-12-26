@@ -3,7 +3,18 @@ import { test } from "node:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ageDays, auditDir, auditMemory, parseModified, parseType, renderReport, staleThreshold } from "../src/core/audit.ts";
+import {
+	ageDays,
+	auditDir,
+	auditMemory,
+	inactiveTopics,
+	parseModified,
+	parseSupersedes,
+	parseType,
+	parseValidUntil,
+	renderReport,
+	staleThreshold,
+} from "../src/core/audit.ts";
 
 const FM = (modified: string, type = "project") =>
 	`---\nname: x\ndescription: "d"\ntags:\n  - type/${type}\nmetadata:\n  type: ${type}\n  modified: ${modified}\n---\n\n# Body\n`;
@@ -145,4 +156,52 @@ test("auditDir reads top-level .md files, skips backup-*, and returns null when 
 	assert.equal(res.fileCount, 2);
 	assert.deepEqual(res.report.indexProblems, []);
 	assert.deepEqual(res.report.report[0].issues, []);
+});
+
+test("parseValidUntil reads ISO valid_until from frontmatter and ignores malformed/absent", () => {
+	assert.equal(parseValidUntil("---\nvalid_until: 2026-09-01\n---\nbody"), "2026-09-01");
+	assert.equal(parseValidUntil("---\nmetadata:\n  valid_until: \"2026-10-15\"\n---\nbody"), "2026-10-15");
+	assert.equal(parseValidUntil("---\nvalid_until: not-a-date\n---\nbody"), null);
+	assert.equal(parseValidUntil("no frontmatter"), null);
+});
+
+test("parseSupersedes reads single scalar, inline list, and YAML block list without bleeding into next keys", () => {
+	assert.deepEqual(parseSupersedes("---\nsupersedes: old.md\n---\nbody"), ["old.md"]);
+	assert.deepEqual(parseSupersedes("---\nsupersedes: [a.md, \"b.md\"]\n---\nbody"), ["a.md", "b.md"]);
+	assert.deepEqual(
+		parseSupersedes("---\nsupersedes:\n  - old-1.md\n  - 'old-2.md'\ntags:\n  - type/project\n---\nbody"),
+		["old-1.md", "old-2.md"],
+	);
+	assert.deepEqual(parseSupersedes("---\nname: x\n---\nbody"), []);
+	assert.deepEqual(parseSupersedes("no frontmatter"), []);
+});
+
+test("inactiveTopics identifies expired and superseded files and respects boundary dates", () => {
+	const files = {
+		"expired.md": "---\nvalid_until: 2026-09-13\n---\n",
+		"last-day.md": "---\nvalid_until: 2026-09-14\n---\n",
+		"old-a.md": "---\nname: old-a\n---\n",
+		"old-b.md": "---\nname: old-b\n---\n",
+		"new.md": "---\nsupersedes:\n  - old-a.md\n  - old-b.md\n  - missing.md\n  - new.md\n---\n",
+	};
+	const inactive = inactiveTopics(files, "2026-09-14");
+	assert.equal(inactive.get("expired.md"), "expired (valid_until 2026-09-13)");
+	assert.equal(inactive.has("last-day.md"), false);
+	assert.equal(inactive.get("old-a.md"), "superseded by new.md");
+	assert.equal(inactive.get("old-b.md"), "superseded by new.md");
+	assert.equal(inactive.has("missing.md"), false);
+	assert.equal(inactive.has("new.md"), false);
+});
+
+test("auditMemory flags expired and superseded files in issues", () => {
+	const files = {
+		"expired.md": `---\nname: expired\ntags:\n  - type/project\nmetadata:\n  modified: 2026-09-10\nvalid_until: 2026-09-12\n---\n`,
+		"old.md": FM("2026-09-10"),
+		"new.md": `---\nname: new\ntags:\n  - type/project\nmetadata:\n  modified: 2026-09-14\nsupersedes: old.md\n---\n`,
+	};
+	const idx = "- [e](expired.md)\n- [o](old.md)\n- [n](new.md)\n";
+	const a = auditMemory(files, idx, "2026-09-14");
+	assert.deepEqual(a.report.find((f) => f.name === "expired.md")!.issues, ["expired (valid_until 2026-09-12)"]);
+	assert.deepEqual(a.report.find((f) => f.name === "old.md")!.issues, ["superseded by new.md"]);
+	assert.deepEqual(a.report.find((f) => f.name === "new.md")!.issues, []);
 });

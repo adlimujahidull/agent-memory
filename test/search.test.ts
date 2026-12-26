@@ -185,3 +185,71 @@ test("searchTopics: preserves deterministic tie-breaking order, handles special 
 	// Negative limit fails safe to []
 	deepStrictEqual(searchTopics(dir, "alpha", { limit: -1 }), []);
 });
+
+test("searchTopics: rarer terms outrank common terms via IDF", () => {
+	const dir = mkdtempSync(join(tmpdir(), "am-search-idf-"));
+	// Seed corpus where "deploy" is common across many sections, while "canary" is rare
+	for (let i = 0; i < 8; i++) {
+		writeFileSync(join(dir, `noise-${i}.md`), `# Noise ${i}\n\ndeploy service step ${i}.\n`, "utf-8");
+	}
+	writeFileSync(
+		join(dir, "a-common-heavy.md"),
+		"# Release\n\ndeploy deploy deploy canary.\n",
+		"utf-8",
+	);
+	writeFileSync(
+		join(dir, "b-rare-heavy.md"),
+		"# Release\n\ncanary canary canary deploy.\n",
+		"utf-8",
+	);
+
+	const hits = searchTopics(dir, "deploy canary");
+	equal(hits.length, 2);
+	equal(hits[0].file, "b-rare-heavy.md");
+	equal(hits[1].file, "a-common-heavy.md");
+	ok((hits[0].score ?? 0) > (hits[1].score ?? 0));
+});
+
+test("searchTopics: newer topic outranks equally-matching older topic via recency boost", () => {
+	const dir = mkdtempSync(join(tmpdir(), "am-search-recency-"));
+	const today = new Date().toISOString().slice(0, 10);
+	writeFileSync(
+		join(dir, "a-old.md"),
+		"---\nname: a-old\nmetadata:\n  modified: 2020-01-01\n---\n\n# Notes\n\nredis sentinel failover.\n",
+		"utf-8",
+	);
+	writeFileSync(
+		join(dir, "b-new.md"),
+		`---\nname: b-new\nmetadata:\n  modified: ${today}\n---\n\n# Notes\n\nredis sentinel failover.\n`,
+		"utf-8",
+	);
+
+	const hits = searchTopics(dir, "redis sentinel failover");
+	equal(hits.length, 2);
+	equal(hits[0].file, "b-new.md");
+	equal(hits[1].file, "a-old.md");
+	ok((hits[0].score ?? 0) > (hits[1].score ?? 0));
+});
+
+test("searchTopics: skips expired and superseded topics", () => {
+	const dir = mkdtempSync(join(tmpdir(), "am-search-inactive-"));
+	writeFileSync(
+		join(dir, "expired.md"),
+		"---\nname: expired\nmetadata:\n  modified: 2020-01-01\n  valid_until: 2020-01-01\n---\n\n# Legacy\n\nquantum flux capacitor.\n",
+		"utf-8",
+	);
+	writeFileSync(
+		join(dir, "old.md"),
+		"---\nname: old\nmetadata:\n  modified: 2025-01-01\n---\n\n# Old\n\nquantum flux capacitor.\n",
+		"utf-8",
+	);
+	writeFileSync(
+		join(dir, "current.md"),
+		"---\nname: current\nmetadata:\n  modified: 2026-01-01\n  supersedes: old.md\n---\n\n# Current\n\nquantum flux capacitor.\n",
+		"utf-8",
+	);
+
+	const hits = searchTopics(dir, "quantum flux capacitor");
+	equal(hits.length, 1);
+	equal(hits[0].file, "current.md");
+});

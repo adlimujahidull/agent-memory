@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readStdin, renderSessionMemory } from "../src/cli.ts";
+import { auditDir } from "../src/core/audit.ts";
 import { globalMemoryHome, memoryHomeFor } from "../src/core/paths.ts";
 
 const CLI = join(import.meta.dirname, "..", "src", "cli.ts");
@@ -1129,4 +1130,111 @@ test("CLI supports --help, -h, --version, and -v", () => {
 		assert.equal(res.status, 0, `${flag} failed: ${res.stderr}`);
 		assert.match(res.stdout.trim(), /^\d+\.\d+\.\d+/);
 	}
+});
+
+test("now: append, --replace, --json, auto-bootstrap, and missing-arg exit 1", () => {
+	const root = mkdtempSync(join(tmpdir(), "hm-cli-now-"));
+	const workdir = realpathSync(mkdtempSync(join(tmpdir(), "hm-cli-now-cwd-")));
+	const env = envFor(root);
+	const today = new Date().toISOString().slice(0, 10);
+
+	// Missing <text> -> exit 1 with usage
+	const missing = spawnSync(process.execPath, [CLI, "now", `--cwd=${workdir}`], { env, encoding: "utf-8" });
+	assert.equal(missing.status, 1);
+	assert.match(missing.stderr, /usage: agent-memory now/);
+
+	// First append auto-bootstraps home and prints file path
+	const r1 = spawnSync(process.execPath, [CLI, "now", "Working on auth", `--cwd=${workdir}`], { env, encoding: "utf-8" });
+	assert.equal(r1.status, 0, r1.stderr);
+	const nowPath = r1.stdout.trim();
+	assert.ok(nowPath.endsWith("NOW.md"), nowPath);
+	const c1 = readFileSync(nowPath, "utf-8");
+	assert.ok(c1.includes("- Working on auth\n"));
+	assert.ok(c1.includes(`modified: ${today}`));
+
+	// Second append with --json returns { dir, file, bytes, modifiedDate }
+	const r2 = spawnSync(process.execPath, [CLI, "now", "Added tests", `--cwd=${workdir}`, "--json"], { env, encoding: "utf-8" });
+	assert.equal(r2.status, 0, r2.stderr);
+	const j2 = JSON.parse(r2.stdout) as { dir: string; file: string; bytes: number; modifiedDate: string };
+	assert.deepEqual(Object.keys(j2).sort(), ["bytes", "dir", "file", "modifiedDate"]);
+	assert.equal(j2.file, "NOW.md");
+	assert.equal(j2.modifiedDate, today);
+	assert.ok(j2.bytes > 0);
+	const c2 = readFileSync(nowPath, "utf-8");
+	assert.ok(c2.includes("- Working on auth\n"));
+	assert.ok(c2.includes("- Added tests\n"));
+
+	// --replace replaces body while preserving valid frontmatter and stamping modified
+	const r3 = spawnSync(process.execPath, [CLI, "now", "Fresh focus", `--cwd=${workdir}`, "--replace", "--json"], { env, encoding: "utf-8" });
+	assert.equal(r3.status, 0, r3.stderr);
+	const j3 = JSON.parse(r3.stdout) as { dir: string; file: string; bytes: number; modifiedDate: string };
+	assert.equal(j3.modifiedDate, today);
+	const c3 = readFileSync(nowPath, "utf-8");
+	assert.ok(c3.includes("Fresh focus"));
+	assert.ok(!c3.includes("Working on auth"));
+	assert.ok(!c3.includes("Added tests"));
+
+	const aud = auditDir(j3.dir);
+	assert.ok(aud);
+	assert.equal(aud.report.indexProblems.length, 0);
+	assert.equal(aud.report.report.filter((f) => f.issues.length > 0).length, 0);
+});
+
+test("remember: create, append, kebab normalization, --scope=global, auditDir 0 issues, and missing-arg exit 1", () => {
+	const root = mkdtempSync(join(tmpdir(), "hm-cli-rem-"));
+	const workdir = realpathSync(mkdtempSync(join(tmpdir(), "hm-cli-rem-cwd-")));
+	const env = envFor(root);
+	const today = new Date().toISOString().slice(0, 10);
+
+	// Missing args -> exit 1 with usage
+	for (const argv of [["remember"], ["remember", "redis-cache"], ["remember", "---", "note"]]) {
+		const bad = spawnSync(process.execPath, [CLI, ...argv, `--cwd=${workdir}`], { env, encoding: "utf-8" });
+		assert.equal(bad.status, 1, `expected exit 1 for ${argv.join(" ")}`);
+		assert.match(bad.stderr, /usage: agent-memory remember/);
+	}
+
+	// Create new topic (normalized to kebab-case .md)
+	const c1 = spawnSync(process.execPath, [CLI, "remember", "Redis Cache", "Use TTL 300s for sessions", `--cwd=${workdir}`], { env, encoding: "utf-8" });
+	assert.equal(c1.status, 0, c1.stderr);
+	const topicPath = c1.stdout.trim();
+	assert.ok(topicPath.endsWith("redis-cache.md"), topicPath);
+	const body1 = readFileSync(topicPath, "utf-8");
+	assert.ok(body1.includes("type/reference"));
+	assert.ok(body1.includes(`modified: ${today}`));
+	assert.ok(body1.includes("# Redis Cache\n\nUse TTL 300s for sessions\n"));
+
+	// Append to existing topic (accepting .md suffix) with --json
+	const c2 = spawnSync(process.execPath, [CLI, "remember", "redis-cache.md", "Prefix keys with v2:", `--cwd=${workdir}`, "--json"], { env, encoding: "utf-8" });
+	assert.equal(c2.status, 0, c2.stderr);
+	const j2 = JSON.parse(c2.stdout) as { dir: string; file: string; bytes: number; modifiedDate: string };
+	assert.equal(j2.file, "redis-cache.md");
+	assert.equal(j2.modifiedDate, today);
+	const body2 = readFileSync(topicPath, "utf-8");
+	assert.ok(body2.includes("Use TTL 300s for sessions"));
+	assert.ok(body2.includes("\nPrefix keys with v2:\n"));
+	const memIdx = readFileSync(join(j2.dir, "MEMORY.md"), "utf-8");
+	assert.equal(memIdx.match(/\]\(redis-cache\.md\)/g)?.length, 1);
+
+	const pAud = auditDir(j2.dir);
+	assert.ok(pAud);
+	assert.equal(pAud.report.indexProblems.length, 0);
+	assert.equal(pAud.report.report.filter((f) => f.issues.length > 0).length, 0);
+
+	// --scope=global creates topic in global memory home and passes auditDir
+	const g1 = spawnSync(process.execPath, [CLI, "remember", "git-style", "Always squash-merge", "--scope=global", "--json"], { env, encoding: "utf-8" });
+	assert.equal(g1.status, 0, g1.stderr);
+	const gj = JSON.parse(g1.stdout) as { dir: string; file: string; bytes: number; modifiedDate: string };
+	assert.equal(gj.dir, join(root, "global", "memory"));
+	assert.equal(gj.file, "git-style.md");
+	assert.equal(gj.modifiedDate, today);
+	const gAud = auditDir(gj.dir);
+	assert.ok(gAud);
+	assert.equal(gAud.report.indexProblems.length, 0);
+	assert.equal(gAud.report.report.filter((f) => f.issues.length > 0).length, 0);
+
+	// --help lists now and remember
+	const help = spawnSync(process.execPath, [CLI, "--help"], { env, encoding: "utf-8" });
+	assert.equal(help.status, 0);
+	assert.match(help.stdout, /\bnow\b/);
+	assert.match(help.stdout, /\bremember\b/);
 });
