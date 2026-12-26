@@ -1,0 +1,11 @@
+node_modules/
+.worktrees/
+docs/
+.DS_Store
+*.log
+*.tgz
+.env
+.env.*
+coverage/
+.vscode/
+.idea/
