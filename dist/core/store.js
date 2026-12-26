@@ -10,6 +10,11 @@ const DEFAULT_RESOLVER = {
     existingMemoryHomeFor,
     memoryHomeFor,
 };
+export const DEFAULT_CONTEXT_BUDGET_CHARS = 8_000;
+export function resolveContextBudget(override) {
+    const v = override ?? Number.parseInt(process.env.AGENT_MEMORY_MAX_CHARS ?? "", 10);
+    return Number.isFinite(v) && v > 0 ? Math.floor(v) : DEFAULT_CONTEXT_BUDGET_CHARS;
+}
 const FRONTMATTER_BLOCK_RE = /^(---\r?\n)([\s\S]*?)(\r?\n---)/;
 const MODIFIED_LINE_RE = /^([ \t]*modified:[ \t]*).*$/m;
 const METADATA_HEADER_RE = /^([ \t]*)metadata:[ \t]*$/m;
@@ -92,52 +97,117 @@ function upsertMemoryIndex(dir, file, indexLine) {
         return true;
     });
 }
-/** Read NOW.md, MEMORY.md, kickoff pointer, and global digest for a workspace. */
+const TRUNC_NOTE = "\n… (truncated to fit context budget)";
+function fitText(text, max) {
+    if (text.length <= max)
+        return [text, false];
+    const avail = max - TRUNC_NOTE.length;
+    if (avail <= 0)
+        return [text.slice(0, Math.max(0, max)), true];
+    const slice = text.slice(0, avail);
+    const nl = slice.lastIndexOf("\n");
+    return [`${(nl > avail * 0.5 ? slice.slice(0, nl) : slice).trimEnd()}${TRUNC_NOTE}`, true];
+}
+function fitIndex(indexText, dir, max) {
+    if (indexText.length <= max)
+        return [indexText, 0, false];
+    const lines = indexText.split(/\r?\n/);
+    const firstBullet = lines.findIndex((l) => l.trimStart().startsWith("- "));
+    if (firstBullet < 0) {
+        const [t, tr] = fitText(indexText, max);
+        return [t, 0, tr];
+    }
+    const preamble = lines.slice(0, firstBullet).join("\n").trimEnd();
+    const ranked = lines
+        .slice(firstBullet)
+        .filter((l) => l.trimStart().startsWith("- "))
+        .map((line, order) => {
+        const file = line.match(/\]\(([^)]+\.md)\)/)?.[1];
+        const modified = file ? (parseModified(readIfExists(join(dir, file)) ?? "") ?? "") : "";
+        return { line, order, pinned: /keep this file current/i.test(line), modified };
+    })
+        .sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.modified.localeCompare(a.modified) || a.order - b.order);
+    const note = (n) => `\n… (+${n} more topic(s) omitted to fit budget; use agent-memory search or memory_read)`;
+    const kept = [];
+    let used = preamble ? preamble.length + 1 : 0;
+    for (let i = 0; i < ranked.length; i++) {
+        const rem = ranked.length - i - 1;
+        const add = (kept.length > 0 || preamble ? 1 : 0) + ranked[i].line.length;
+        if (used + add + (rem > 0 ? note(rem).length : 0) > max)
+            break;
+        kept.push(ranked[i].line);
+        used += add;
+    }
+    const omitted = ranked.length - kept.length;
+    const raw = [preamble, kept.join("\n")].filter(Boolean).join("\n").trimEnd() + (omitted > 0 ? note(omitted) : "");
+    const [final, tr] = fitText(raw, max);
+    return [final, omitted, tr || omitted > 0];
+}
+/** Read NOW.md, MEMORY.md, kickoff pointer, and global digest under a strict priority-ranked character budget. */
 export function readMemoryContext(cwd, opts) {
     const scope = opts?.scope ?? "both";
-    const nowDate = opts?.now ?? new Date();
-    const resolver = opts?.resolver ?? DEFAULT_RESOLVER;
-    const projectDir = scope === "global" ? null : resolver.existingMemoryHomeFor(cwd);
+    const budgetChars = resolveContextBudget(opts?.maxChars);
+    const projectDir = scope === "global" ? null : (opts?.resolver ?? DEFAULT_RESOLVER).existingMemoryHomeFor(cwd);
     const globalDir = scope === "project" ? null : existingGlobalMemoryHome();
     const now = projectDir ? readIfExists(join(projectDir, "NOW.md")) : null;
     const index = projectDir ? readIfExists(join(projectDir, "MEMORY.md")) : null;
-    const kickoff = projectDir ? kickoffPointer(projectDir, nowDate) : null;
+    const kickoff = projectDir ? kickoffPointer(projectDir, opts?.now ?? new Date()) : null;
     const globalNow = globalDir ? readIfExists(join(globalDir, "NOW.md")) : null;
     const globalIndex = globalDir ? readIfExists(join(globalDir, "MEMORY.md")) : null;
-    const parts = [];
-    if (projectDir) {
-        parts.push(`# Project Memory (${projectDir})`);
-        if (now)
-            parts.push("## NOW.md (current state digest)", "", now.trim(), "");
-        if (index)
-            parts.push("## MEMORY.md (memory index)", "", index.trim(), "");
-        if (kickoff)
-            parts.push("## Last-session handoff", "", kickoff.trim(), "");
-        if (!now && !index && !kickoff)
-            parts.push("(project memory directory exists but NOW.md and MEMORY.md are empty/missing)", "");
+    if (!projectDir && !globalDir) {
+        const rendered = "No persistent memory home found for this project or global scope.";
+        return { projectDir, globalDir, now, index, kickoff, globalNow, globalIndex, rendered, budgetChars, usedChars: rendered.length, truncated: false, omittedTopics: 0 };
     }
-    if (globalDir) {
-        parts.push(`# Global Memory (${globalDir})`);
-        if (globalNow)
-            parts.push("## Global NOW.md (cross-project digest)", "", globalNow.trim(), "");
-        if (globalIndex)
-            parts.push("## Global MEMORY.md (cross-project index)", "", globalIndex.trim(), "");
-        if (!globalNow && !globalIndex)
-            parts.push("(global memory directory exists but NOW.md and MEMORY.md are empty/missing)", "");
-    }
-    const rendered = parts.length > 0
-        ? parts.join("\n").trimEnd()
-        : "No persistent memory home found for this project or global scope.";
-    return {
-        projectDir,
-        globalDir,
-        now,
-        index,
-        kickoff,
-        globalNow,
-        globalIndex,
-        rendered,
+    const projectHeader = projectDir ? `# Project Memory (${projectDir})` : null;
+    const globalHeader = globalDir ? `# Global Memory (${globalDir})` : null;
+    let remaining = budgetChars - (projectHeader ? projectHeader.length + 2 : 0) - (globalHeader ? globalHeader.length + 2 : 0);
+    let truncated = false;
+    let omittedTopics = 0;
+    const take = (header, body, indexDir) => {
+        if (!body)
+            return null;
+        const bodyBudget = remaining - header.length - 4;
+        if (bodyBudget <= 20) {
+            truncated = true;
+            if (indexDir)
+                omittedTopics += body.split(/\r?\n/).filter((l) => l.trimStart().startsWith("- ")).length;
+            return null;
+        }
+        let text;
+        if (indexDir) {
+            const [t, omitted, tr] = fitIndex(body.trim(), indexDir, bodyBudget);
+            text = t;
+            omittedTopics += omitted;
+            truncated ||= tr;
+        }
+        else {
+            const [t, tr] = fitText(body.trim(), bodyBudget);
+            text = t;
+            truncated ||= tr;
+        }
+        const block = `${header}\n\n${text}`;
+        remaining -= block.length + 2;
+        return block;
     };
+    // Budget allocation priority: P1 kickoff -> P2 project NOW -> P3 global -> P4 project MEMORY index
+    const kickoffBlock = take("## Last-session handoff", kickoff);
+    const nowBlock = take("## NOW.md (current state digest)", now);
+    const globalNowBlock = take("## Global NOW.md (cross-project digest)", globalNow);
+    const globalIndexBlock = take("## Global MEMORY.md (cross-project index)", globalIndex, globalDir ?? undefined);
+    const indexBlock = take("## MEMORY.md (memory index)", index, projectDir ?? undefined);
+    const parts = [];
+    if (projectHeader) {
+        parts.push(projectHeader, ...[kickoffBlock, nowBlock, indexBlock].filter((b) => b !== null));
+        if (!now && !index && !kickoff)
+            parts.push("(project memory directory exists but NOW.md and MEMORY.md are empty/missing)");
+    }
+    if (globalHeader) {
+        parts.push(globalHeader, ...[globalNowBlock, globalIndexBlock].filter((b) => b !== null));
+        if (!globalNow && !globalIndex)
+            parts.push("(global memory directory exists but NOW.md and MEMORY.md are empty/missing)");
+    }
+    const rendered = parts.join("\n\n").trimEnd();
+    return { projectDir, globalDir, now, index, kickoff, globalNow, globalIndex, rendered, budgetChars, usedChars: rendered.length, truncated, omittedTopics };
 }
 /** List memory files (`MEMORY.md`, `NOW.md`, and sorted topic files) inside a resolved directory. */
 export function listMemoryFilesInDir(dir) {

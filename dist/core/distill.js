@@ -3,6 +3,11 @@ import { basename, join } from "node:path";
 import { latestHandoff } from "./handoff.js";
 import { listSessions, readSession } from "./scratchpad.js";
 import { isSignatureCovered, topicFiles } from "./recall.js";
+import { writeMemoryFileInDir } from "./store.js";
+export const LESSONS_FILE = "lessons-learned.md";
+export const MAX_CONSOLIDATED_LESSONS = 20;
+const AUTO_STATUS = "- status: auto-captured";
+const LESSONS_INDEX_LINE = "- [Lessons Learned](lessons-learned.md) — auto-consolidated recurring failure lessons. Read when: debugging recurring build/test/tool errors.";
 export function findLessonCandidates(input) {
     const limit = input.limit ?? 3;
     const unresolved = new Set(input.latestUnresolved);
@@ -157,4 +162,88 @@ export function buildDistillPlan(memoryDir, now = new Date()) {
             markdown: lines.join("\n"),
         };
     });
+}
+function splitLessonSections(content) {
+    const idx = content.search(/\n## /);
+    if (idx < 0)
+        return { header: content.trimEnd(), sections: [] };
+    const header = content.slice(0, idx).trimEnd();
+    const body = content.slice(idx + 1).trim();
+    const sections = body.split(/\n(?=## )/).map((s) => s.trim()).filter(Boolean);
+    return { header, sections };
+}
+/**
+ * Post-session consolidation ("dreaming" loop): promote resolved recurring failures
+ * into a single bounded `lessons-learned.md` file (FIFO cap, protecting manual edits).
+ */
+export function consolidateLessons(memoryDir, opts) {
+    if (opts?.respectEnv && process.env.AGENT_MEMORY_AUTO_CONSOLIDATE === "0") {
+        return { file: null, added: [], evicted: 0, total: 0, skippedReason: "disabled" };
+    }
+    const now = opts?.now ?? new Date();
+    const maxLessons = opts?.maxLessons ?? MAX_CONSOLIDATED_LESSONS;
+    const { sessions, candidates } = loadDistillContext(memoryDir);
+    const resolved = candidates.filter((c) => c.kind === "resolution-pair");
+    if (resolved.length === 0) {
+        return { file: null, added: [], evicted: 0, total: 0, skippedReason: "no-candidates" };
+    }
+    const filePath = join(memoryDir, LESSONS_FILE);
+    let existing = "";
+    try {
+        existing = readFileSync(filePath, "utf-8");
+    }
+    catch { /* new file */ }
+    const today = now.toISOString().slice(0, 10);
+    const { header, sections } = existing
+        ? splitLessonSections(existing)
+        : {
+            header: [
+                "---",
+                "name: lessons-learned",
+                'description: "Auto-consolidated lessons from recurring resolved failures"',
+                "tags:",
+                "  - type/feedback",
+                "metadata:",
+                "  node_type: memory",
+                "  type: feedback",
+                `  modified: ${today}`,
+                `source: ${resolved[0].pointer}`,
+                "---",
+                "",
+                "# Lessons Learned",
+            ].join("\n"),
+            sections: [],
+        };
+    const next = [...sections];
+    const added = [];
+    let evicted = 0;
+    for (const c of resolved) {
+        if (next.length >= maxLessons) {
+            const evictIdx = next.findIndex((s) => s.includes(AUTO_STATUS));
+            if (evictIdx < 0)
+                break; // all existing entries are user-protected
+            next.splice(evictIdx, 1);
+            evicted++;
+        }
+        const sig = c.signature.replace(/[\r\n]+/g, " ").trim();
+        const cmd = findMatchingEntry(sessions, c.signature)?.command;
+        next.push([
+            `## ${sig}`,
+            `- seen: ${c.sessions} sessions · source: \`${c.pointer}\``,
+            ...(cmd ? [`- command: \`${cmd.replace(/`/g, "'")}\``] : []),
+            AUTO_STATUS,
+        ].join("\n"));
+        added.push(sig);
+    }
+    if (added.length === 0) {
+        return { file: null, added: [], evicted: 0, total: next.length, skippedReason: "cap-protected" };
+    }
+    const content = `${header}\n\n${next.join("\n\n")}\n`;
+    writeMemoryFileInDir(memoryDir, {
+        file: LESSONS_FILE,
+        content,
+        indexLine: LESSONS_INDEX_LINE,
+        now,
+    });
+    return { file: filePath, added, evicted, total: next.length };
 }

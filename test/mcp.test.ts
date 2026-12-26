@@ -178,3 +178,21 @@ test("e2e: dist/cli.js mcp handles stdio initialize -> tools/list -> tools/call 
 	assert.match(responses[4].result.content[0].text, /e2e-topic\.md \[E2E\]:/);
 	assert.match(responses[5].result.content[0].text, /✓ all healthy/);
 });
+
+test("MCP memory_context honors max_chars budget", (t) => {
+	t.after(() => { delete process.env.AGENT_MEMORY_HOME; });
+	const root = mkdtempSync(join(tmpdir(), "am-mcp-budget-"));
+	process.env.AGENT_MEMORY_HOME = root;
+	const project = mkdtempSync(join(tmpdir(), "am-mcp-budget-proj-"));
+	const ctx = { defaultCwd: project, resolver: createPathResolver(30_000) };
+
+	handleToolCall("memory_write", {
+		file: "NOW.md",
+		content: "---\nname: NOW\nmetadata:\n  modified: 2026-12-26\n---\n# Now\n" + "Active work line.\n".repeat(40),
+	}, ctx);
+
+	const capped = handleToolCall("memory_context", { max_chars: 450 }, ctx);
+	assert.equal(capped.isError, undefined);
+	assert.ok(capped.content[0].text.length <= 450, `got ${capped.content[0].text.length}`);
+	assert.match(capped.content[0].text, /truncated to fit context budget/);
+});

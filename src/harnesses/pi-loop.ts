@@ -3,6 +3,7 @@
  */
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { appendFailure, currentBranch, markResolved } from "../core/scratchpad.ts";
+import { consolidateLessons } from "../core/distill.ts";
 import { writeHandoff } from "../core/handoff.ts";
 import { findRecallAcross, renderRecall } from "../core/recall.ts";
 import { normalizeSignature, redact } from "../core/classify.ts";
@@ -91,10 +92,16 @@ export function registerHandoff(pi: ExtensionAPI, getMemoryDir: () => string | n
 				cwd: ctx.cwd,
 				reason: String(event?.reason ?? ""),
 			});
+			let consolidated = 0;
+			if (file) {
+				try { consolidated = consolidateLessons(memoryDir, { respectEnv: true }).added.length; } catch { /* fail open */ }
+			}
 			debugTrace("pi:session_shutdown", {
 				harness: "pi",
 				cwd: ctx.cwd,
-				note: file ? `wrote ${file}` : "no failures to hand off",
+				note: file
+					? `wrote ${file}${consolidated > 0 ? ` (+${consolidated} consolidated)` : ""}`
+					: "no failures to hand off",
 			});
 		} catch (err) {
 			debugTrace("pi:session_shutdown", { harness: "pi", cwd: ctx.cwd, note: `error: ${(err as Error)?.message ?? "unknown"}` });
