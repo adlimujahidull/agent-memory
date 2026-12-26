@@ -150,3 +150,67 @@ test("listMemoryFiles, readMemoryFile, and appendMemoryFile work across scopes",
 	assert.ok(listed);
 	assert.deepEqual(listed.files, ["MEMORY.md", "NOW.md", "notes.md"]);
 });
+
+test("readMemoryContext enforces strict budget in priority order and ranks MEMORY.md topics", (t) => {
+	t.after(() => {
+		delete process.env.AGENT_MEMORY_HOME;
+		delete process.env.AGENT_MEMORY_MAX_CHARS;
+	});
+	const root = mkdtempSync(join(tmpdir(), "am-budget-"));
+	process.env.AGENT_MEMORY_HOME = root;
+	const project = mkdtempSync(join(tmpdir(), "am-budget-proj-"));
+
+	writeMemoryFile(project, {
+		file: "NOW.md",
+		content: "---\nname: NOW\nmetadata:\n  modified: 2026-12-26\n---\n# Now\nCritical active task.\n",
+		touchModified: false,
+	});
+	writeMemoryFile(project, {
+		file: "old-topic.md",
+		content: "---\nname: old-topic\nmetadata:\n  modified: 2026-01-01\n---\nOld.\n",
+		indexLine: "- [Old Topic](old-topic.md) — very old topic entry with extra descriptive text to fill space.",
+		touchModified: false,
+	});
+	writeMemoryFile(project, {
+		file: "recent-topic.md",
+		content: "---\nname: recent-topic\nmetadata:\n  modified: 2026-12-25\n---\nRecent.\n",
+		indexLine: "- [Recent Topic](recent-topic.md) — recently modified topic entry.",
+		touchModified: false,
+	});
+	writeMemoryFile(project, {
+		file: "pinned-topic.md",
+		content: "---\nname: pinned-topic\nmetadata:\n  modified: 2026-06-01\n---\nPinned.\n",
+		indexLine: "- [Pinned Topic](pinned-topic.md) — keep this file current while rollout is live.",
+		touchModified: false,
+	});
+	writeMemoryFile(project, {
+		file: "prefs.md",
+		scope: "global",
+		content: "---\nname: prefs\nmetadata:\n  modified: 2026-12-20\n---\nBe concise.\n",
+		indexLine: "- [Prefs](prefs.md) — global user prefs.",
+		touchModified: false,
+	});
+
+	// Default budget: nothing truncated
+	const full = readMemoryContext(project);
+	assert.equal(full.truncated, false);
+	assert.equal(full.omittedTopics, 0);
+
+	// Tight budget: keeps NOW.md + global prefs, trims MEMORY.md keeping pinned + recent over old
+	const tightBudget = full.rendered.length - 10;
+	const tight = readMemoryContext(project, { maxChars: tightBudget });
+	assert.equal(tight.truncated, true);
+	assert.ok(tight.usedChars <= tightBudget, `expected usedChars (${tight.usedChars}) <= ${tightBudget}`);
+	assert.ok(tight.omittedTopics >= 1);
+	assert.match(tight.rendered, /Critical active task\./);
+	assert.match(tight.rendered, /Prefs/);
+	assert.match(tight.rendered, /Pinned Topic/);
+	assert.doesNotMatch(tight.rendered, /Old Topic/);
+	assert.match(tight.rendered, /omitted to fit budget/);
+
+	// AGENT_MEMORY_MAX_CHARS env var override works
+	process.env.AGENT_MEMORY_MAX_CHARS = String(tightBudget);
+	const fromEnv = readMemoryContext(project);
+	assert.equal(fromEnv.budgetChars, tightBudget);
+	assert.equal(fromEnv.truncated, true);
+});

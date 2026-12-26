@@ -22,6 +22,10 @@ export const MCP_TOOLS = [
                     enum: ["both", "project", "global"],
                     description: "Which memory tier(s) to load (default: 'both').",
                 },
+                max_chars: {
+                    type: "integer",
+                    description: "Optional strict character budget for rendered context (default: AGENT_MEMORY_MAX_CHARS or 8000).",
+                },
             },
             additionalProperties: false,
         },
@@ -154,7 +158,8 @@ export function handleToolCall(name, rawArgs, ctx) {
         switch (name) {
             case "memory_context": {
                 const scope = parseBothScope(args.scope);
-                const res = readMemoryContext(cwd, { scope, resolver: ctx.resolver });
+                const maxChars = typeof args.max_chars === "number" ? args.max_chars : undefined;
+                const res = readMemoryContext(cwd, { scope, maxChars, resolver: ctx.resolver });
                 return textResult(res.rendered);
             }
             case "memory_read": {
