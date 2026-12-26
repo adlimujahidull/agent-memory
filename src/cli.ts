@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { auditDir, renderReport } from "./core/audit.ts";
 import { bootstrapMemoryHome } from "./core/bootstrap.ts";
-import { buildDistillPlan } from "./core/distill.ts";
+import { buildDistillPlan, consolidateLessons } from "./core/distill.ts";
 import { existingGlobalMemoryHome, existingMemoryHomeFor, homeRoot, memoryHomeFor } from "./core/paths.ts";
 import { nodeBin } from "./core/nodebin.ts";
 import { appendFailure, consumePendingRecall, markResolved, writePendingRecall } from "./core/scratchpad.ts";
@@ -113,6 +113,17 @@ async function main(): Promise<number> {
 			const arg = args.find((a) => !a.startsWith("--"));
 			const cwd = arg ? resolve(arg) : process.cwd();
 			const dir = existingMemoryHomeFor(cwd) ?? memoryHomeFor(cwd);
+			if (args.includes("--apply")) {
+				const res = consolidateLessons(dir);
+				if (json) {
+					console.log(JSON.stringify({ dir, ...res }));
+				} else if (res.added.length === 0) {
+					console.log(`no lessons consolidated in ${dir} (${res.skippedReason ?? "none"})`);
+				} else {
+					console.log(`consolidated ${res.added.length} lesson(s) into ${res.file} (total: ${res.total}, evicted: ${res.evicted})`);
+				}
+				return 0;
+			}
 			const stubs = buildDistillPlan(dir);
 			if (json) {
 				console.log(JSON.stringify({ dir, stubs }));
@@ -363,12 +374,20 @@ async function main(): Promise<number> {
 					return 0;
 				}
 				const file = writeHandoff(dir, input);
+				let consolidated = 0;
+				if (file) {
+					try {
+						consolidated = consolidateLessons(dir, { respectEnv: true }).added.length;
+					} catch { /* fail open */ }
+				}
 				debugTrace("handoff", {
 					harness: inHarness,
 					keys,
 					cwd: input.cwd,
 					mapped: input,
-					note: file ? `wrote ${file}` : "no failures to hand off",
+					note: file
+						? `wrote ${file}${consolidated > 0 ? ` (+${consolidated} consolidated)` : ""}`
+						: "no failures to hand off",
 				});
 				if (isAntigravity) console.log("{}");
 				else if (file) console.log(file);

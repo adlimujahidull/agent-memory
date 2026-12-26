@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { auditDir, parseModified, parseType } from "../src/core/audit.ts";
 import { bootstrapMemoryHome } from "../src/core/bootstrap.ts";
-import { buildDistillPlan, collectLessonCandidates, findLessonCandidates } from "../src/core/distill.ts";
+import { buildDistillPlan, collectLessonCandidates, consolidateLessons, findLessonCandidates, LESSONS_FILE } from "../src/core/distill.ts";
 import { writeHandoff } from "../src/core/handoff.ts";
 import { findRecall, isSignatureCovered } from "../src/core/recall.ts";
 import { appendFailure, markResolved } from "../src/core/scratchpad.ts";
@@ -269,4 +269,120 @@ test("collectLessonCandidates and buildDistillPlan fail open on missing/unreadab
 	} finally {
 		chmodSync(locked, 0o755);
 	}
+});
+
+test("consolidateLessons closes the dreaming loop: promotes resolved failures, passes audit, enables recall, and is idempotent", () => {
+	const root = mkdtempSync(join(tmpdir(), "am-dream-loop-"));
+	const memDir = join(root, "memory");
+	const now = new Date();
+	bootstrapMemoryHome(memDir, now);
+
+	// 1-session failure only -> admission control skips it
+	appendFailure(memDir, {
+		harness: "test",
+		sessionId: "s1",
+		tool: "bash",
+		command: "npm run build",
+		isError: true,
+		exitCode: 1,
+		outputTail: "ERR_MODULE_NOT_FOUND cannot find package vite-plugin-foo",
+		cwd: "/repo",
+		branch: "main",
+		ts: now.toISOString(),
+	});
+	const r0 = consolidateLessons(memDir, { now });
+	assert.equal(r0.added.length, 0);
+	assert.equal(r0.skippedReason, "no-candidates");
+
+	// Session 2 repeats the same failure, then resolves it
+	appendFailure(memDir, {
+		harness: "test",
+		sessionId: "s2",
+		tool: "bash",
+		command: "npm run build",
+		isError: true,
+		exitCode: 1,
+		outputTail: "ERR_MODULE_NOT_FOUND cannot find package vite-plugin-foo",
+		cwd: "/repo",
+		branch: "main",
+		ts: now.toISOString(),
+	});
+	markResolved(memDir, "s2", "npm run build", now.toISOString());
+	writeHandoff(memDir, { harness: "test", sessionId: "s2", cwd: "/repo", reason: "done" }, now);
+
+	// Consolidation writes lessons-learned.md + updates MEMORY.md
+	const r1 = consolidateLessons(memDir, { now });
+	assert.equal(r1.added.length, 1);
+	assert.equal(r1.total, 1);
+	assert.equal(r1.evicted, 0);
+	assert.ok(r1.file?.endsWith(LESSONS_FILE));
+
+	// Passes auditDir with 0 issues
+	const audit = auditDir(memDir, now);
+	assert.ok(audit);
+	assert.deepEqual(audit.report.indexProblems, []);
+	assert.equal(audit.report.report.filter((f) => f.issues.length > 0).length, 0);
+
+	// Session 3: event-time recall immediately finds the consolidated lesson!
+	const recall = findRecall(memDir, "err_module_not_found cannot find package vite-plugin-foo");
+	assert.ok(recall.length > 0);
+	assert.equal(recall[0].file, LESSONS_FILE);
+
+	// Idempotency: second run adds 0
+	const r2 = consolidateLessons(memDir, { now });
+	assert.equal(r2.added.length, 0);
+	assert.equal(r2.skippedReason, "no-candidates");
+});
+
+test("consolidateLessons enforces FIFO cap, protects manually edited entries, and honors opt-out env", (t) => {
+	t.after(() => { delete process.env.AGENT_MEMORY_AUTO_CONSOLIDATE; });
+	const root = mkdtempSync(join(tmpdir(), "am-dream-cap-"));
+	const memDir = join(root, "memory");
+	const now = new Date();
+	bootstrapMemoryHome(memDir, now);
+
+	const seedResolved = (sig: string, sA: string, sB: string) => {
+		for (const sid of [sA, sB]) {
+			appendFailure(memDir, {
+				harness: "test",
+				sessionId: sid,
+				tool: "bash",
+				command: "cmd",
+				isError: true,
+				exitCode: 1,
+				outputTail: sig,
+				cwd: "/repo",
+				branch: "main",
+				ts: now.toISOString(),
+			});
+		}
+	};
+
+	// Opt-out env disables consolidation
+	seedResolved("ERROR alpha_one_unique failure", "a1", "a2");
+	process.env.AGENT_MEMORY_AUTO_CONSOLIDATE = "0";
+	const disabled = consolidateLessons(memDir, { now, respectEnv: true });
+	assert.equal(disabled.skippedReason, "disabled");
+	delete process.env.AGENT_MEMORY_AUTO_CONSOLIDATE;
+
+	// Seed 2 lessons with maxLessons = 2
+	seedResolved("ERROR beta_two_unique failure", "b1", "b2");
+	const first = consolidateLessons(memDir, { now, maxLessons: 2 });
+	assert.equal(first.total, 2);
+
+	// User manually edits the first entry (removing "- status: auto-captured"), protecting it
+	const lp = join(memDir, LESSONS_FILE);
+	const edited = readFileSync(lp, "utf-8").replace("- status: auto-captured", "- fix: manually verified solution");
+	writeFileSync(lp, edited, "utf-8");
+
+	// Add a 3rd lesson: FIFO must evict the 2nd (auto-captured) entry, NEVER the user-edited 1st entry!
+	seedResolved("ERROR gamma_three_unique failure", "c1", "c2");
+	const second = consolidateLessons(memDir, { now, maxLessons: 2 });
+	assert.equal(second.added.length, 1);
+	assert.equal(second.evicted, 1);
+	assert.equal(second.total, 2);
+
+	const after = readFileSync(lp, "utf-8");
+	assert.match(after, /manually verified solution/, "user-edited entry must be protected from FIFO eviction");
+	assert.match(after, /gamma_three_unique/);
 });

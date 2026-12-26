@@ -1,4 +1,5 @@
 import { appendFailure, currentBranch, markResolved } from "../core/scratchpad.js";
+import { consolidateLessons } from "../core/distill.js";
 import { writeHandoff } from "../core/handoff.js";
 import { findRecallAcross, renderRecall } from "../core/recall.js";
 import { normalizeSignature, redact } from "../core/classify.js";
@@ -83,10 +84,19 @@ export function registerHandoff(pi, getMemoryDir) {
                 cwd: ctx.cwd,
                 reason: String(event?.reason ?? ""),
             });
+            let consolidated = 0;
+            if (file) {
+                try {
+                    consolidated = consolidateLessons(memoryDir, { respectEnv: true }).added.length;
+                }
+                catch { /* fail open */ }
+            }
             debugTrace("pi:session_shutdown", {
                 harness: "pi",
                 cwd: ctx.cwd,
-                note: file ? `wrote ${file}` : "no failures to hand off",
+                note: file
+                    ? `wrote ${file}${consolidated > 0 ? ` (+${consolidated} consolidated)` : ""}`
+                    : "no failures to hand off",
             });
         }
         catch (err) {
