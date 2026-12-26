@@ -14,7 +14,9 @@ export function withFileLock<T>(path: string, fn: () => T): T {
 			closeSync(openSync(lock, "wx"));
 			break;
 		} catch (err) {
-			if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+			const code = (err as NodeJS.ErrnoException).code;
+			const retryable = code === "EEXIST" || (process.platform === "win32" && (code === "EPERM" || code === "EACCES" || code === "EBUSY"));
+			if (!retryable) throw err;
 		}
 		try {
 			if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) {
@@ -51,8 +53,20 @@ export function atomicWriteFileSync(path: string, data: string): void {
 		} finally {
 			closeSync(fd);
 		}
-		if (mode !== undefined) chmodSync(tmp, mode); // umask must not alter an existing file's mode
-		renameSync(tmp, real);
+		if (mode !== undefined && process.platform !== "win32") chmodSync(tmp, mode); // umask must not alter an existing file's mode
+		for (let attempt = 0; ; attempt++) {
+			try {
+				renameSync(tmp, real);
+				break;
+			} catch (err) {
+				const code = (err as NodeJS.ErrnoException).code;
+				if (process.platform === "win32" && (code === "EPERM" || code === "EBUSY" || code === "EACCES") && attempt < 20) {
+					Atomics.wait(SLEEP_CELL, 0, 0, 5);
+					continue;
+				}
+				throw err;
+			}
+		}
 		committed = true;
 	} finally {
 		if (!committed) rmSync(tmp, { force: true });

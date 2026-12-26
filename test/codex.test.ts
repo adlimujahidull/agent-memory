@@ -7,14 +7,20 @@ import { join } from "node:path";
 import { install, remove, checks, detect } from "../src/harnesses/codex.ts";
 import { nodeBin } from "../src/core/nodebin.ts";
 
+const HOOK_NAME = process.platform === "win32" ? "session-start-codex.cmd" : "session-start-codex.sh";
+const ORIG_USERPROFILE = process.env.USERPROFILE;
 function t() {
 	const root = mkdtempSync(join(tmpdir(), "hm-codex-"));
 	mkdirSync(join(root, ".codex"), { recursive: true });
 	const prev = process.env.HOME;
 	process.env.HOME = root;
+	process.env.USERPROFILE = root;
 	return { root, prev };
 }
-function restore(prev: string | undefined) { if (prev === undefined) delete process.env.HOME; else process.env.HOME = prev; }
+function restore(prev: string | undefined) {
+	if (prev === undefined) delete process.env.HOME; else process.env.HOME = prev;
+	if (ORIG_USERPROFILE === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = ORIG_USERPROFILE;
+}
 
 test("detect requires ~/.codex", () => {
 	const { root, prev } = t();
@@ -26,6 +32,7 @@ test("detect is false without ~/.codex", () => {
 	const root = mkdtempSync(join(tmpdir(), "hm-codex-"));
 	const prev = process.env.HOME;
 	process.env.HOME = root;
+	process.env.USERPROFILE = root;
 	assert.equal(detect(), false);
 	mkdirSync(join(root, ".codex"), { recursive: true });
 	assert.equal(detect(), true);
@@ -39,8 +46,8 @@ test("install writes config block, hook script, AGENTS.md section, prompt; idemp
 	install({ root: join(root, ".agent-memory") });
 	const hj = join(root, ".codex", "hooks.json");
 	assert.equal(readFileSync(cfg, "utf-8"), 'model = "x"\n'); // config.toml untouched
-	assert.ok(readFileSync(hj, "utf-8").includes("session-start-codex.sh"));
-	assert.ok(existsSync(join(root, ".agent-memory", "bin", "session-start-codex.sh")));
+	assert.ok(readFileSync(hj, "utf-8").includes(HOOK_NAME));
+	assert.ok(existsSync(join(root, ".agent-memory", "bin", HOOK_NAME)));
 	assert.ok(readFileSync(join(root, ".codex", "AGENTS.md"), "utf-8").includes("BEGIN agent-memory"));
 	assert.ok(existsSync(join(root, ".codex", "prompts", "memory.md")));
 	install({ root: join(root, ".agent-memory") });
@@ -55,7 +62,7 @@ test("install adopts over the old hand-wired claude-memory block", () => {
 	install({ root: join(root, ".agent-memory") });
 	const c = readFileSync(cfg, "utf-8");
 	assert.ok(!c.includes("codex-mem-hook.sh"));
-	assert.ok(readFileSync(join(root, ".codex", "hooks.json"), "utf-8").includes("session-start-codex.sh"));
+	assert.ok(readFileSync(join(root, ".codex", "hooks.json"), "utf-8").includes(HOOK_NAME));
 	restore(prev);
 });
 
@@ -125,11 +132,16 @@ test("rendered hook wrapper bakes the node binary (nodeBin()), not a bare 'node'
 	const { root, prev } = t();
 	const memRoot = join(root, ".agent-memory");
 	install({ root: memRoot });
-	const wrapper = readFileSync(join(memRoot, "bin", "session-start-codex.sh"), "utf-8");
+	const wrapper = readFileSync(join(memRoot, "bin", HOOK_NAME), "utf-8");
 	assert.ok(!wrapper.includes("__AGENT_MEMORY_ROOT__"), "root placeholder not rendered");
 	assert.ok(!wrapper.includes("__NODE_BIN__"), "node-bin placeholder not rendered");
-	assert.ok(wrapper.includes(`exec "${nodeBin()}"`), `wrapper does not bake the node binary:\n${wrapper}`);
-	assert.ok(!wrapper.includes("exec node "), `wrapper still uses a bare node:\n${wrapper}`);
+	if (process.platform === "win32") {
+		assert.ok(wrapper.startsWith("@echo off\r\n"), `expected @echo off header:\n${wrapper}`);
+		assert.ok(wrapper.includes(`"${nodeBin()}" "${join(memRoot, "bin", "cli.js")}" --home="${memRoot}" session-start-codex`));
+	} else {
+		assert.ok(wrapper.includes(`exec "${nodeBin()}"`), `wrapper does not bake the node binary:\n${wrapper}`);
+		assert.ok(!wrapper.includes("exec node "), `wrapper still uses a bare node:\n${wrapper}`);
+	}
 	restore(prev);
 });
 
@@ -142,7 +154,7 @@ test("re-init migrates legacy harness-memory config + AGENTS.md blocks to the ag
 	install({ root: join(root, ".agent-memory") });
 	const cfgAfter = readFileSync(cfg, "utf-8");
 	assert.equal(cfgAfter, 'model = "x"\n');
-	assert.ok(readFileSync(join(root, ".codex", "hooks.json"), "utf-8").includes(join(root, ".agent-memory", "bin")));
+	assert.ok(JSON.parse(readFileSync(join(root, ".codex", "hooks.json"), "utf-8")).hooks.SessionStart[0].hooks[0].command.includes(join(root, ".agent-memory", "bin")));
 	const mdAfter = readFileSync(md, "utf-8");
 	assert.ok(mdAfter.includes("# BEGIN agent-memory"));
 	assert.ok(!mdAfter.includes("BEGIN harness-memory"));
@@ -187,7 +199,7 @@ test("B1 regression: re-init and remove keep Codex's own tables written inside o
 	assert.ok(r.lines.some((l) => l.includes("re-approve it via /hooks")), r.lines.join("\n"));
 	const after = readFileSync(cfg, "utf-8");
 	assert.equal(after, `model = "x"\n\n[model_providers.p]\nname = "P"\n\n${foreign}\n`); // newline kept at EOF
-	assert.ok(JSON.parse(readFileSync(hj, "utf-8")).hooks.SessionStart[0].hooks[0].command.endsWith("session-start-codex.sh"));
+	assert.ok(JSON.parse(readFileSync(hj, "utf-8")).hooks.SessionStart[0].hooks[0].command.endsWith(HOOK_NAME));
 	install({ root: memRoot }); // re-run: no change
 	assert.equal(readFileSync(cfg, "utf-8"), after);
 	remove({ root: memRoot });
@@ -222,7 +234,7 @@ test("hooks.json: our hook sharing a group with the user's — re-init updates o
 	writeFileSync(hj, JSON.stringify({ hooks: { SessionStart: [{ matcher: "startup", hooks: [theirs, { type: "command", command: "/old/bin/session-start-codex.sh" }] }] } }));
 	install({ root: memRoot });
 	assert.deepEqual(JSON.parse(readFileSync(hj, "utf-8")).hooks.SessionStart, [
-		{ matcher: "startup", hooks: [theirs, { type: "command", command: join(memRoot, "bin", "session-start-codex.sh") }] },
+		{ matcher: "startup", hooks: [theirs, { type: "command", command: join(memRoot, "bin", HOOK_NAME) }] },
 	]);
 	remove({ root: memRoot });
 	assert.deepEqual(JSON.parse(readFileSync(hj, "utf-8")).hooks.SessionStart, [{ matcher: "startup", hooks: [theirs] }]);
@@ -240,7 +252,7 @@ test("hooks.json with an unexpected shape: install refuses, file untouched", () 
 	restore(prev);
 });
 
-test("codex-hook check does not depend on the node binary path", () => {
+test("codex-hook check does not depend on the node binary path", { skip: process.platform === "win32" }, () => {
 	const { root, prev } = t();
 	const memRoot = join(root, ".agent-memory");
 	install({ root: memRoot });
@@ -255,7 +267,7 @@ test("codex-hook check does not depend on the node binary path", () => {
 	restore(prev);
 });
 
-test("codex-hook check: stamped wrapper after the shebang; a hand edit reads stale, re-run init", () => {
+test("codex-hook check: stamped wrapper after the shebang; a hand edit reads stale, re-run init", { skip: process.platform === "win32" }, () => {
 	const { root, prev } = t();
 	const memRoot = join(root, ".agent-memory");
 	install({ root: memRoot });

@@ -2,8 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
+import { memoryHomeFor } from "../src/core/paths.ts";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -49,7 +50,7 @@ async function loadExtension(memoryHome: string) {
 			commands.set(name, def);
 		},
 	};
-	const mod = await import(join(root, "src", "harnesses", "pi.ts"));
+	const mod = await import(pathToFileURL(join(root, "src", "harnesses", "pi.ts")).href);
 	await mod.default(fake as any);
 	return {
 		tools,
@@ -305,7 +306,7 @@ test("pi parity: global memory injection, recall, search, scope=global write/lis
 	// /memory bootstrap initializes project dir + /memory audit checks both + /memory distill proposes stubs
 	const cmd = ext.commands.get("memory");
 	await cmd.handler("bootstrap", { cwd: "/proj-new", ui });
-	const projDir = join(dir, "projects", "-proj-new", "memory");
+	const projDir = memoryHomeFor("/proj-new");
 	assert.equal(existsSync(join(projDir, "NOW.md")), true);
 	assert.equal(existsSync(join(projDir, "MEMORY.md")), true);
 

@@ -44,7 +44,7 @@ test("atomicWriteFileSync writes through a symlink: the link stays, the real fil
 	assert.equal(readFileSync(real, "utf-8"), "new");
 });
 
-test("atomicWriteFileSync keeps the existing file mode (0600 stays 0600)", () => {
+test("atomicWriteFileSync keeps the existing file mode (0600 stays 0600)", { skip: process.platform === "win32" }, () => {
 	const d = dir();
 	const p = join(d, "secret.json");
 	writeFileSync(p, "a");

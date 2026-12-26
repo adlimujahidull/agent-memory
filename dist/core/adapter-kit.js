@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
+import { resolve } from "node:path";
 import { loadManifestChecked, manifestPath, saveManifest } from "./manifest.js";
 /** Read a file as text; null when missing/unreadable (e.g. a directory at the path). */
 export function readText(p) {
@@ -66,13 +67,16 @@ export function isFreshRender(text, source) {
  */
 export function strayMemoryPaths(file, root, set) {
     const out = [];
+    const normRoot = resolve(root);
     let inside = false;
     for (const [i, line] of (readText(file) ?? "").split("\n").entries()) {
         if (set.some((m) => line.includes(m.begin)))
             inside = true;
         if (!inside) {
-            for (const p of line.match(/(?:~|\/)[^\s`'"()]*\/memory(?=\/?(?:[\s`'")]|$))/g) ?? []) {
-                if (!p.replace(/^~/, homedir()).startsWith(root))
+            for (const m of line.matchAll(/(?:^|[\s`'"(])((?:~|\/)[^\s`'"()]*\/memory)(?=\/?(?:[\s`'")]|$))/g)) {
+                const p = m[1];
+                const expanded = resolve(p.startsWith("~") ? p.replace(/^~/, homedir()) : p);
+                if (!expanded.startsWith(normRoot))
                     out.push(`${file}:${i + 1}: ${p}`);
             }
         }

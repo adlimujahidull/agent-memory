@@ -28,10 +28,13 @@ function pluginSource(root) {
     // the policy bakes the node path into its audit line; keep it out of the staleness hash
     return readFileSync(assetPluginPath(), "utf-8") + root + instructionText(root).replaceAll(nodeBin(), "__NODE_BIN__");
 }
-function renderPlugin(root) {
+export function escapeJsString(val) {
+    return val.replace(/\\/g, "\\\\");
+}
+export function renderPlugin(root) {
     const body = readFileSync(assetPluginPath(), "utf-8")
-        .replaceAll("__AGENT_MEMORY_ROOT__", root)
-        .replaceAll("__NODE_BIN__", nodeBin())
+        .replaceAll("__AGENT_MEMORY_ROOT__", escapeJsString(root))
+        .replaceAll("__NODE_BIN__", escapeJsString(nodeBin()))
         .replace('"__MEMORY_POLICY__"', () => JSON.stringify(instructionText(root)));
     return stampRendered(body, "//", pluginSource(root));
 }

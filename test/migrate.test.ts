@@ -14,24 +14,23 @@ function fakeHome(): string {
 
 test("moves legacy home to neutral home and records it", () => {
 	const root = fakeHome();
-	const prevHome = process.env.HOME, prevRoot = process.env.AGENT_MEMORY_HOME;
-	process.env.HOME = root; process.env.AGENT_MEMORY_HOME = join(root, ".agent-memory");
-	const r = migrateLegacyHomes();
-	assert.equal(r.moved.length, 1);
-	assert.equal(existsSync(join(root, ".agent-memory", "projects", "-p1", "memory", "MEMORY.md")), true);
-	assert.equal(existsSync(join(root, ".claude", "projects", "-p1", "memory")), false);
-	assert.equal(loadMigrations(root).length, 1);
-	if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
-	if (prevRoot === undefined) delete process.env.AGENT_MEMORY_HOME; else process.env.AGENT_MEMORY_HOME = prevRoot;
+	withEnv(root, () => {
+		const r = migrateLegacyHomes();
+		assert.equal(r.moved.length, 1);
+		assert.equal(existsSync(join(root, ".agent-memory", "projects", "-p1", "memory", "MEMORY.md")), true);
+		assert.equal(existsSync(join(root, ".claude", "projects", "-p1", "memory")), false);
+		assert.equal(loadMigrations(root).length, 1);
+	});
 });
 function loadMigrations(root: string) {
 	return JSON.parse(readFileSync(join(root, ".agent-memory", "install-manifest.json"), "utf-8")).migrations;
 }
 function withEnv(root: string, fn: () => void) {
-	const prevHome = process.env.HOME, prevRoot = process.env.AGENT_MEMORY_HOME;
-	process.env.HOME = root; process.env.AGENT_MEMORY_HOME = join(root, ".agent-memory");
+	const prevHome = process.env.HOME, prevProfile = process.env.USERPROFILE, prevRoot = process.env.AGENT_MEMORY_HOME;
+	process.env.HOME = root; process.env.USERPROFILE = root; process.env.AGENT_MEMORY_HOME = join(root, ".agent-memory");
 	try { fn(); } finally {
 		if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
+		if (prevProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = prevProfile;
 		if (prevRoot === undefined) delete process.env.AGENT_MEMORY_HOME; else process.env.AGENT_MEMORY_HOME = prevRoot;
 	}
 }
@@ -39,17 +38,15 @@ function withEnv(root: string, fn: () => void) {
 test("skips when target already exists", () => {
 	const root = fakeHome();
 	mkdirSync(join(root, ".agent-memory", "projects", "-p1", "memory"), { recursive: true });
-	const prevHome = process.env.HOME, prevRoot = process.env.AGENT_MEMORY_HOME;
-	process.env.HOME = root; process.env.AGENT_MEMORY_HOME = join(root, ".agent-memory");
-	const r = migrateLegacyHomes();
-	assert.equal(r.moved.length, 0);
-	assert.equal(r.errors.length, 1);
-	assert.equal(existsSync(join(root, ".claude", "projects", "-p1", "memory", "MEMORY.md")), true);
-	if (prevHome === undefined) delete process.env.HOME; else process.env.HOME = prevHome;
-	if (prevRoot === undefined) delete process.env.AGENT_MEMORY_HOME; else process.env.AGENT_MEMORY_HOME = prevRoot;
+	withEnv(root, () => {
+		const r = migrateLegacyHomes();
+		assert.equal(r.moved.length, 0);
+		assert.equal(r.errors.length, 1);
+		assert.equal(existsSync(join(root, ".claude", "projects", "-p1", "memory", "MEMORY.md")), true);
+	});
 });
 
-test("a failing rename is recorded as an error and prior moves are kept", () => {
+test("a failing rename is recorded as an error and prior moves are kept", { skip: process.platform === "win32" }, () => {
 	const root = mkdtempSync(join(tmpdir(), "hm-mig-fail-"));
 	mkdirSync(join(root, ".claude", "projects", "-p1", "memory"), { recursive: true });
 	writeFileSync(join(root, ".claude", "projects", "-p1", "memory", "MEMORY.md"), "# p1\n");
@@ -96,9 +93,9 @@ test("planLegacyMigrations and migrationProblems report moves and conflicts read
 	withEnv(root, () => {
 		const plan = planLegacyMigrations();
 		assert.equal(plan.moves.length, 1);
-		assert.match(plan.moves[0].from, /-move-me\/memory$/);
+		assert.match(plan.moves[0].from, /-move-me[/\\]memory$/);
 		assert.equal(plan.conflicts.length, 1);
-		assert.match(plan.conflicts[0].from, /-conflict\/memory$/);
+		assert.match(plan.conflicts[0].from, /-conflict[/\\]memory$/);
 		const probs = migrationProblems(plan);
 		assert.equal(probs.length, 1);
 		assert.match(probs[0], /both homes exist:/);

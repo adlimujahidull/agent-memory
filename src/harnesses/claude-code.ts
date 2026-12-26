@@ -25,11 +25,10 @@ export interface Check { name: string; ok: boolean; detail?: string; /** ok but 
 const HARNESS_KEY = "claude-code";
 /** Marker sets: the current agent-memory tag plus the legacy harness-memory alias. */
 const MD_MARKERS = markerSet("html");
-/** Substring identifying our session-start hook entry (and used to dedupe). */
-const HOOK_SIGNATURE = 'bin/cli.js" session-start';
-/** Substrings identifying our PostToolUse/SessionEnd hook entries. */
-const CAPTURE_SIGNATURE = 'bin/cli.js" capture';
-const HANDOFF_SIGNATURE = 'bin/cli.js" handoff';
+/** Patterns identifying our hook entries (matches both new --home= and legacy formats, / or \). */
+const HOOK_SIGNATURE = /bin[/\\]cli\.js"(?:\s+--home="[^"]*")?\s+session-start(?:\s|$)/;
+const CAPTURE_SIGNATURE = /bin[/\\]cli\.js"(?:\s+--home="[^"]*")?\s+capture(?:\s|$)/;
+const HANDOFF_SIGNATURE = /bin[/\\]cli\.js"(?:\s+--home="[^"]*")?\s+handoff(?:\s|$)/;
 /** Substring identifying the legacy pi cli.ts hook entries we adopt over. */
 const LEGACY_SIGNATURE = "extensions/memory/cli.ts";
 
@@ -57,12 +56,9 @@ export function handoffCommandString(root: string): string {
 }
 function hookCommand(root: string, sub: string): string {
 	// Quote the paths (the home root and node may contain spaces) AND bake the
-	// home root + the node BINARY into the command: the CLI resolves the memory
-	// home from AGENT_MEMORY_HOME at runtime, and Claude Code hook exec neither
-	// inherits your shell profile (no nvm/asdf node on PATH) nor exports the
-	// env — without the baked values a custom root silently fell back to
-	// ~/.agent-memory (empty output, exit 0).
-	return `AGENT_MEMORY_HOME="${root}" "${nodeBin()}" "${join(root, "bin", "cli.js")}" ${sub}`;
+	// home root via --home= + the node BINARY into the command: works identically
+	// in sh, zsh, cmd.exe, and PowerShell without shell-specific env syntax.
+	return `"${nodeBin()}" "${join(root, "bin", "cli.js")}" --home="${root}" ${sub}`;
 }
 
 function auditCommandText(root: string): string {
@@ -104,8 +100,8 @@ export function commandsIn(sessionStart: unknown): string[] {
 function isLegacyEntry(h: HookEntry): boolean {
 	return typeof h.command === "string" && h.command.includes(LEGACY_SIGNATURE);
 }
-function entryWith(signature: string) {
-	return (h: HookEntry): boolean => typeof h.command === "string" && h.command.includes(signature);
+function entryWith(signature: RegExp) {
+	return (h: HookEntry): boolean => typeof h.command === "string" && signature.test(h.command);
 }
 
 /**
@@ -117,7 +113,7 @@ function entryWith(signature: string) {
  * remediation ("re-run init after changing AGENT_MEMORY_HOME") actually
  * re-bake the hook command. Returns true if anything changed.
  */
-function rewireEvent(settings: Record<string, unknown>, event: string, cmd: string, signature: string, newGroup: HookGroup): boolean {
+function rewireEvent(settings: Record<string, unknown>, event: string, cmd: string, signature: RegExp, newGroup: HookGroup): boolean {
 	const hooks = settings.hooks as Record<string, unknown>;
 	const raw = hooks[event];
 	if (raw !== undefined && raw !== null && !Array.isArray(raw)) {
@@ -352,13 +348,13 @@ export function checks(o: { root: string }): Check[] {
 	const out: Check[] = [];
 
 	/** Read-only: parse settings and report whether OUR entry for `event` is wired. */
-	function hookCheck(p: string, event: string, signature: string, name: string, missing: string): Check {
+	function hookCheck(p: string, event: string, signature: RegExp, name: string, missing: string): Check {
 		if (!existsSync(p)) return { name, ok: false, detail: `${p} does not exist` };
 		const text = readText(p);
 		if (text === null) return { name, ok: false, detail: `cannot read ${p}` };
 		try {
 			const s = JSON.parse(text) as { hooks?: Record<string, unknown> };
-			const ok = commandsIn(s.hooks?.[event]).some((c) => c.includes(signature));
+			const ok = commandsIn(s.hooks?.[event]).some((c) => signature.test(c));
 			return { name, ok, detail: ok ? undefined : missing };
 		} catch (e) {
 			return { name, ok: false, detail: `unparseable: ${(e as Error).message}` };
@@ -381,17 +377,18 @@ export function checks(o: { root: string }): Check[] {
 					const s = JSON.parse(text) as { hooks?: { SessionStart?: unknown } };
 					// Match against the PARSED command strings, not JSON text — quoted
 					// commands contain literal quotes that JSON.stringify would escape.
-					const all = commandsIn(s.hooks?.SessionStart).join("\n");
-					if (all.includes(HOOK_SIGNATURE)) {
+					const ssCmds = commandsIn(s.hooks?.SessionStart);
+					const ssCmd = ssCmds.find((c) => HOOK_SIGNATURE.test(c));
+					if (ssCmd) {
 						ok = true;
 						// a versioned node path (e.g. Homebrew Cellar) vanishes on upgrade and the hook then dies silently
-						const node = commandsIn(s.hooks?.SessionStart).find((c) => c.includes(HOOK_SIGNATURE))?.match(/^AGENT_MEMORY_HOME="[^"]*" "([^"]+)"/)?.[1];
+						const node = ssCmd.match(/^(?:AGENT_MEMORY_HOME="[^"]*" )?"([^"]+)"/)?.[1];
 						if (node && !existsSync(node)) {
 							ok = false;
 							detail = `node binary ${node} no longer exists — re-run init`;
 						}
 					}
-					else if (all.includes(LEGACY_SIGNATURE)) detail = "legacy pi cli.ts hook still wired";
+					else if (ssCmds.some((c) => c.includes(LEGACY_SIGNATURE))) detail = "legacy pi cli.ts hook still wired";
 					else detail = "session-start hook not wired";
 				} catch (e) {
 					detail = `unparseable: ${(e as Error).message}`;

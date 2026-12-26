@@ -11,7 +11,7 @@ import { globalMemoryHome, memoryHomeFor } from "../src/core/paths.ts";
 const CLI = join(import.meta.dirname, "..", "src", "cli.ts");
 const DIST_CLI = join(import.meta.dirname, "..", "dist", "cli.js");
 function envFor(root: string) {
-	return { ...process.env, AGENT_MEMORY_HOME: root, HOME: root };
+	return { ...process.env, AGENT_MEMORY_HOME: root, HOME: root, USERPROFILE: root };
 }
 function seedMemory(root: string, modified = "2026-01-01") {
 	const dir = join(root, "projects", "-p", "memory");
@@ -60,7 +60,7 @@ test("session-start ignores a stale/divergent PWD (no PWD fallback)", () => {
 	assert.equal(r.stdout.trim(), "", "PWD was used as a cwd fallback");
 });
 
-test("session-start is fail-open on an unreadable memory home: exit 0, empty stdout and stderr", () => {
+test("session-start is fail-open on an unreadable memory home: exit 0, empty stdout and stderr", { skip: process.platform === "win32" }, () => {
 	const root = mkdtempSync(join(tmpdir(), "hm-cli-"));
 	const dir = seedMemory(root);
 	chmodSync(dir, 0o000);
@@ -174,7 +174,7 @@ test("search prints file: line hits and exits 0 (advisory)", () => {
 	const workdir = join(root, "p");
 	mkdirSync(workdir, { recursive: true });
 	// realpath: process.cwd() in the spawned CLI resolves /tmp → /private/tmp on macOS
-	const dir = memoryHomeFor(realpathSync(workdir));
+	const dir = memoryHomeFor(realpathSync.native(workdir));
 	mkdirSync(dir, { recursive: true });
 	writeFileSync(join(dir, "tools.md"), "raise ulimit -n before the bundler runs\n", "utf-8");
 	const r = spawnSync(process.execPath, [CLI, "search", "ulimit"], { cwd: workdir, env: envFor(root), encoding: "utf-8" });
@@ -425,7 +425,7 @@ test("dist/cli.js init --bootstrap scaffolds MEMORY.md and NOW.md in the project
 	const workdir = join(home, "repo");
 	mkdirSync(workdir, { recursive: true });
 	const root = join(home, ".agent-memory");
-	const env = { ...process.env, HOME: home, AGENT_MEMORY_HOME: root };
+	const env = { ...process.env, HOME: home, USERPROFILE: home, AGENT_MEMORY_HOME: root };
 
 	const res = spawnSync(process.execPath, [DIST_CLI, "init", "--harnesses=claude-code", "--yes", "--bootstrap"], {
 		cwd: workdir,
@@ -434,7 +434,7 @@ test("dist/cli.js init --bootstrap scaffolds MEMORY.md and NOW.md in the project
 	});
 	assert.equal(res.status, 0, res.stderr);
 
-	const memDir = join(root, "projects", realpathSync(workdir).replace(/[^a-zA-Z0-9]/g, "-"), "memory");
+	const memDir = join(root, "projects", realpathSync.native(workdir).replace(/[^a-zA-Z0-9]/g, "-"), "memory");
 	assert.equal(existsSync(join(memDir, "MEMORY.md")), true);
 	assert.equal(existsSync(join(memDir, "NOW.md")), true);
 
@@ -751,7 +751,7 @@ test("search queries project first, then global, deduplicates, caps, and works w
 		assert.match(globalOnly.stdout, /common\.md: global ulimit advice/);
 
 		// Now add project memory with one duplicate section and one unique section
-		const pDir = memoryHomeFor(realpathSync(workdir));
+		const pDir = memoryHomeFor(realpathSync.native(workdir));
 		mkdirSync(pDir, { recursive: true });
 		writeFileSync(join(pDir, "common.md"), "## Shared\nshared ulimit advice\n\n## Project\nproject ulimit advice\n", "utf-8");
 
@@ -928,7 +928,7 @@ test("cross-plan (Plan 1 + Plan 6): AGENT_MEMORY_DEBUG=1 traces pre-invocation-a
 
 test("cross-plan (Plan 3 + Plan 5): bootstrap canonicalizes git worktrees and subdirectories to repo memory home", () => {
 	const root = mkdtempSync(join(tmpdir(), "hm-boot-canon-"));
-	const base = realpathSync(mkdtempSync(join(tmpdir(), "hm-boot-git-")));
+	const base = realpathSync.native(mkdtempSync(join(tmpdir(), "hm-boot-git-")));
 	const repo = join(base, "repo");
 	mkdirSync(repo, { recursive: true });
 	assert.equal(spawnSync("git", ["init"], { cwd: repo, encoding: "utf-8" }).status, 0);
@@ -960,7 +960,7 @@ test("cross-plan (Plan 3 + Plan 5): bootstrap canonicalizes git worktrees and su
 
 test("audit with no dir arg falls back to legacy non-canonical home when canonical does not exist", () => {
 	const root = mkdtempSync(join(tmpdir(), "hm-audit-fb-"));
-	const base = realpathSync(mkdtempSync(join(tmpdir(), "hm-audit-git-")));
+	const base = realpathSync.native(mkdtempSync(join(tmpdir(), "hm-audit-git-")));
 	const repo = join(base, "repo");
 	mkdirSync(repo, { recursive: true });
 	assert.equal(spawnSync("git", ["init"], { cwd: repo, encoding: "utf-8" }).status, 0);
@@ -1102,7 +1102,7 @@ test("pre-invocation-antigravity traces empty stdin, missing-home, hit, parse-er
 
 test("bootstrap and distill human-readable output and no-arg cwd resolution", () => {
 	const root = mkdtempSync(join(tmpdir(), "hm-cli-boot-human-"));
-	const workdir = realpathSync(mkdtempSync(join(tmpdir(), "hm-cli-boot-cwd-")));
+	const workdir = realpathSync.native(mkdtempSync(join(tmpdir(), "hm-cli-boot-cwd-")));
 	const env = envFor(root);
 
 	const b1 = spawnSync(process.execPath, [CLI, "bootstrap"], { cwd: workdir, env, encoding: "utf-8" });
@@ -1134,7 +1134,7 @@ test("CLI supports --help, -h, --version, and -v", () => {
 
 test("now: append, --replace, --json, auto-bootstrap, and missing-arg exit 1", () => {
 	const root = mkdtempSync(join(tmpdir(), "hm-cli-now-"));
-	const workdir = realpathSync(mkdtempSync(join(tmpdir(), "hm-cli-now-cwd-")));
+	const workdir = realpathSync.native(mkdtempSync(join(tmpdir(), "hm-cli-now-cwd-")));
 	const env = envFor(root);
 	const today = new Date().toISOString().slice(0, 10);
 
@@ -1182,7 +1182,7 @@ test("now: append, --replace, --json, auto-bootstrap, and missing-arg exit 1", (
 
 test("remember: create, append, kebab normalization, --scope=global, auditDir 0 issues, and missing-arg exit 1", () => {
 	const root = mkdtempSync(join(tmpdir(), "hm-cli-rem-"));
-	const workdir = realpathSync(mkdtempSync(join(tmpdir(), "hm-cli-rem-cwd-")));
+	const workdir = realpathSync.native(mkdtempSync(join(tmpdir(), "hm-cli-rem-cwd-")));
 	const env = envFor(root);
 	const today = new Date().toISOString().slice(0, 10);
 
@@ -1237,4 +1237,26 @@ test("remember: create, append, kebab normalization, --scope=global, auditDir 0 
 	assert.equal(help.status, 0);
 	assert.match(help.stdout, /\bnow\b/);
 	assert.match(help.stdout, /\bremember\b/);
+});
+
+test("universal --home=<path> flag sets AGENT_MEMORY_HOME before or after the subcommand", () => {
+	const root = mkdtempSync(join(tmpdir(), "hm-cli-homeflag-"));
+	seedMemory(root, new Date().toISOString().slice(0, 10));
+	const cleanEnv: NodeJS.ProcessEnv = { ...process.env, CLAUDE_PROJECT_DIR: "/p" };
+	delete cleanEnv.AGENT_MEMORY_HOME;
+
+	// --home= before subcommand
+	const before = spawnSync(process.execPath, [CLI, `--home=${root}`, "session-start"], { env: cleanEnv, encoding: "utf-8" });
+	assert.equal(before.status, 0, before.stderr);
+	assert.ok(before.stdout.includes("Memory ("), `expected memory report:\n${before.stdout}`);
+	assert.ok(before.stdout.includes(root), `expected root in report:\n${before.stdout}`);
+
+	// --home= after subcommand (overrides a wrong AGENT_MEMORY_HOME)
+	const after = spawnSync(process.execPath, [CLI, "session-start", `--home=${root}`], {
+		env: { ...cleanEnv, AGENT_MEMORY_HOME: join(root, "wrong") },
+		encoding: "utf-8",
+	});
+	assert.equal(after.status, 0, after.stderr);
+	assert.ok(after.stdout.includes("Memory ("), `expected memory report:\n${after.stdout}`);
+	assert.ok(after.stdout.includes(root), `expected root in report:\n${after.stdout}`);
 });

@@ -36,9 +36,11 @@ test("copyBin refuses running from src/ (no cli.js) and self-copies cleanly as a
 test("runInit rejects shell-unsafe AGENT_MEMORY_HOME, corrupt manifest, and unknown harness", async () => {
 	const home = mkdtempSync(join(tmpdir(), "am-cmd-init-"));
 	const prevHome = process.env.HOME;
+	const prevProfile = process.env.USERPROFILE;
 	const prevMem = process.env.AGENT_MEMORY_HOME;
 	try {
 		process.env.HOME = home;
+		process.env.USERPROFILE = home;
 
 		// 1. Shell-unsafe root
 		process.env.AGENT_MEMORY_HOME = join(home, "bad$dir");
@@ -64,6 +66,8 @@ test("runInit rejects shell-unsafe AGENT_MEMORY_HOME, corrupt manifest, and unkn
 	} finally {
 		if (prevHome === undefined) delete process.env.HOME;
 		else process.env.HOME = prevHome;
+		if (prevProfile === undefined) delete process.env.USERPROFILE;
+		else process.env.USERPROFILE = prevProfile;
 		if (prevMem === undefined) delete process.env.AGENT_MEMORY_HOME;
 		else process.env.AGENT_MEMORY_HOME = prevMem;
 	}
@@ -72,9 +76,11 @@ test("runInit rejects shell-unsafe AGENT_MEMORY_HOME, corrupt manifest, and unkn
 test("runDoctor and runStatus report read-only health and status across harnesses", async () => {
 	const home = mkdtempSync(join(tmpdir(), "am-cmd-doc-"));
 	const prevHome = process.env.HOME;
+	const prevProfile = process.env.USERPROFILE;
 	const prevMem = process.env.AGENT_MEMORY_HOME;
 	try {
 		process.env.HOME = home;
+		process.env.USERPROFILE = home;
 		process.env.AGENT_MEMORY_HOME = join(home, ".agent-memory");
 
 		// Fresh machine (no harnesses, no memory home) -> exit 0
@@ -107,6 +113,8 @@ test("runDoctor and runStatus report read-only health and status across harnesse
 	} finally {
 		if (prevHome === undefined) delete process.env.HOME;
 		else process.env.HOME = prevHome;
+		if (prevProfile === undefined) delete process.env.USERPROFILE;
+		else process.env.USERPROFILE = prevProfile;
 		if (prevMem === undefined) delete process.env.AGENT_MEMORY_HOME;
 		else process.env.AGENT_MEMORY_HOME = prevMem;
 	}
@@ -115,9 +123,11 @@ test("runDoctor and runStatus report read-only health and status across harnesse
 test("runRemove handles unknown harness and empty manifest cleanly", async () => {
 	const home = mkdtempSync(join(tmpdir(), "am-cmd-rem-"));
 	const prevHome = process.env.HOME;
+	const prevProfile = process.env.USERPROFILE;
 	const prevMem = process.env.AGENT_MEMORY_HOME;
 	try {
 		process.env.HOME = home;
+		process.env.USERPROFILE = home;
 		process.env.AGENT_MEMORY_HOME = join(home, ".agent-memory");
 		const empty = await captureLogs(() => runRemove({}));
 		assert.equal(empty.code, 0);
@@ -130,6 +140,8 @@ test("runRemove handles unknown harness and empty manifest cleanly", async () =>
 	} finally {
 		if (prevHome === undefined) delete process.env.HOME;
 		else process.env.HOME = prevHome;
+		if (prevProfile === undefined) delete process.env.USERPROFILE;
+		else process.env.USERPROFILE = prevProfile;
 		if (prevMem === undefined) delete process.env.AGENT_MEMORY_HOME;
 		else process.env.AGENT_MEMORY_HOME = prevMem;
 	}

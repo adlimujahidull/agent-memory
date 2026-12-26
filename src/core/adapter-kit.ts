@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
+import { resolve } from "node:path";
 import type { Markers } from "./marked.ts";
 import { loadManifestChecked, manifestPath, saveManifest, type HarnessRecord } from "./manifest.ts";
 
@@ -78,12 +79,15 @@ export function isFreshRender(text: string, source: string): boolean {
  */
 export function strayMemoryPaths(file: string, root: string, set: readonly Markers[]): string[] {
 	const out: string[] = [];
+	const normRoot = resolve(root);
 	let inside = false;
 	for (const [i, line] of (readText(file) ?? "").split("\n").entries()) {
 		if (set.some((m) => line.includes(m.begin))) inside = true;
 		if (!inside) {
-			for (const p of line.match(/(?:~|\/)[^\s`'"()]*\/memory(?=\/?(?:[\s`'")]|$))/g) ?? []) {
-				if (!p.replace(/^~/, homedir()).startsWith(root)) out.push(`${file}:${i + 1}: ${p}`);
+			for (const m of line.matchAll(/(?:^|[\s`'"(])((?:~|\/)[^\s`'"()]*\/memory)(?=\/?(?:[\s`'")]|$))/g)) {
+				const p = m[1];
+				const expanded = resolve(p.startsWith("~") ? p.replace(/^~/, homedir()) : p);
+				if (!expanded.startsWith(normRoot)) out.push(`${file}:${i + 1}: ${p}`);
 			}
 		}
 		if (set.some((m) => line.includes(m.end))) inside = false;

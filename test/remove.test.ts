@@ -7,6 +7,7 @@ import { join } from "node:path";
 
 /** Spawn the BUILT CLI (dist), never src — the standing copyBin/dist ruling. */
 const CLI = join(import.meta.dirname, "..", "dist", "cli.js");
+const CODEX_HOOK = process.platform === "win32" ? "session-start-codex.cmd" : "session-start-codex.sh";
 
 function t() {
 	const home = mkdtempSync(join(tmpdir(), "hm-remove-"));
@@ -15,7 +16,7 @@ function t() {
 	mkdirSync(join(home, ".codex"), { recursive: true });
 	mkdirSync(join(home, ".config", "opencode"), { recursive: true });
 	const root = join(home, ".agent-memory");
-	const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, AGENT_MEMORY_HOME: root };
+	const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, AGENT_MEMORY_HOME: root };
 	return { home, root, env };
 }
 
@@ -41,7 +42,7 @@ test("remove unwires all three, keeps manifest+bin+memory homes, exits 0; second
 	assert.ok(readFileSync(join(home, ".claude", "settings.json"), "utf-8").includes("session-start"));
 	assert.ok(existsSync(join(home, ".claude", "commands", "memory-audit.md")));
 	assert.ok(readFileSync(join(home, ".claude", "CLAUDE.md"), "utf-8").includes("<!-- BEGIN agent-memory -->"));
-	assert.ok(readFileSync(join(home, ".codex", "hooks.json"), "utf-8").includes("session-start-codex.sh"));
+	assert.ok(readFileSync(join(home, ".codex", "hooks.json"), "utf-8").includes(CODEX_HOOK));
 	assert.ok(readFileSync(join(home, ".codex", "AGENTS.md"), "utf-8").includes("# BEGIN agent-memory"));
 	assert.ok(existsSync(join(home, ".codex", "prompts", "memory.md")));
 	assert.ok(existsSync(join(home, ".config", "opencode", "plugins", "agent-memory.ts")));
@@ -52,7 +53,7 @@ test("remove unwires all three, keeps manifest+bin+memory homes, exits 0; second
 
 	// claude-code unwired
 	const settings = JSON.parse(readFileSync(join(home, ".claude", "settings.json"), "utf-8")) as { hooks: { SessionStart: { hooks: { command: string }[] }[] } };
-	assert.ok(!settings.hooks.SessionStart.some((g) => g.hooks.some((h) => h.command.includes('bin/cli.js" session-start'))), "settings hook entry still present");
+	assert.ok(!settings.hooks.SessionStart.some((g) => g.hooks.some((h) => /bin[/\\]cli\.js".*session-start/.test(h.command))), "settings hook entry still present");
 	assert.equal(existsSync(join(home, ".claude", "commands", "memory-audit.md")), false, "memory-audit.md not removed");
 	const claudeMd = readFileSync(join(home, ".claude", "CLAUDE.md"), "utf-8");
 	assert.ok(!claudeMd.includes("<!-- BEGIN agent-memory -->"), "CLAUDE.md block still present");
@@ -77,7 +78,7 @@ test("remove unwires all three, keeps manifest+bin+memory homes, exits 0; second
 	// memory homes untouched, bin/ retained
 	assert.equal(readFileSync(join(memHome, "MEMORY.md"), "utf-8"), memoryBefore);
 	assert.equal(existsSync(join(root, "bin", "cli.js")), true, "bin/cli.js not retained");
-	assert.equal(existsSync(join(root, "bin", "session-start-codex.sh")), true, "bin/session-start-codex.sh not retained");
+	assert.equal(existsSync(join(root, "bin", CODEX_HOOK)), true, `bin/${CODEX_HOOK} not retained`);
 
 	// Second remove: exit 0, no-op.
 	const r2 = spawnSync(process.execPath, [CLI, "remove"], { env, encoding: "utf-8" });
@@ -136,7 +137,7 @@ test("remove --purge-home refuses a root outside the user's home dir, even with 
 		JSON.stringify({ version: 1, installedAt: "2026-01-01T00:00:00Z", migrations: [], harnesses: { "claude-code": { files: [], edits: [] } } }),
 		"utf-8",
 	);
-	const env = { ...process.env, HOME: home, AGENT_MEMORY_HOME: outside };
+	const env = { ...process.env, HOME: home, USERPROFILE: home, AGENT_MEMORY_HOME: outside };
 	const r = spawnSync(process.execPath, [CLI, "remove", "--purge-home", "--i-know"], { env, encoding: "utf-8" });
 	assert.equal(r.status, 1, `purge outside the home dir should fail: ${r.stdout}`);
 	assert.ok(r.stderr.includes("not under your home directory"), `no under-home refusal: ${r.stderr}`);

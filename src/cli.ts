@@ -89,7 +89,16 @@ export async function readStdin(): Promise<string> {
 }
 
 async function main(): Promise<number> {
-	const [cmd = "help", ...args] = process.argv.slice(2);
+	const argv: string[] = [];
+	for (const a of process.argv.slice(2)) {
+		if (a.startsWith("--home=")) {
+			const v = a.slice("--home=".length);
+			if (v) process.env.AGENT_MEMORY_HOME = v;
+		} else {
+			argv.push(a);
+		}
+	}
+	const [cmd = "help", ...args] = argv;
 	const json = args.includes("--json");
 	switch (cmd) {
 		case "audit": {
