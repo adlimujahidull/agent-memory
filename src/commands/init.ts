@@ -1,0 +1,243 @@
+import { cpSync, existsSync, mkdirSync, realpathSync } from "node:fs";
+import { createInterface } from "node:readline/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { homeRoot, memoryHomeFor } from "../core/paths.ts";
+import { bootstrapMemoryHome } from "../core/bootstrap.ts";
+import { loadManifestChecked, manifestPath } from "../core/manifest.ts";
+import { migrateLegacyHomes, planLegacyMigrations } from "../core/migrate.ts";
+import { instructionText } from "../core/instructions.ts";
+import { nodeBin } from "../core/nodebin.ts";
+import { MARKER_TAG, markers } from "../core/marked.ts";
+import * as antigravity from "../harnesses/antigravity.ts";
+import * as claudeCode from "../harnesses/claude-code.ts";
+import * as codex from "../harnesses/codex.ts";
+import * as opencode from "../harnesses/opencode.ts";
+
+export interface HarnessAdapter {
+	name: string;
+	detect(): boolean;
+	install(o: { root: string; yes?: boolean; adoptLegacy?: boolean }): { lines: string[] };
+}
+
+export const ADAPTERS: HarnessAdapter[] = [
+	{ name: "claude-code", detect: claudeCode.detect, install: claudeCode.install },
+	{ name: "codex", detect: codex.detect, install: codex.install },
+	{ name: "opencode", detect: opencode.detect, install: opencode.install },
+	{ name: "antigravity", detect: antigravity.detect, install: antigravity.install },
+];
+
+/**
+ * Copy the running build (the directory containing cli.js — dist/ when
+ * running the committed build, src/ under node --test) to <root>/bin/.
+ * Must run BEFORE any adapter install: the adapters wire hooks that point at
+ * <root>/bin/cli.js.
+ */
+export function copyBin(root: string): void {
+	// This module lives at <buildRoot>/commands/init.{ts,js}; the CLI entry
+	// lives at <buildRoot>/cli.js — so the running build's root is one up.
+	const moduleDir = dirname(fileURLToPath(import.meta.url));
+	const buildRoot = join(moduleDir, "..");
+	if (!existsSync(join(buildRoot, "cli.js"))) {
+		throw new Error("copyBin must run from the built dist/ (run npm run build)");
+	}
+	// Self-copy guard: re-running init from the INSTALLED CLI (<root>/bin/cli.js)
+	// would make src === dest. That rewire must be a clean no-op, not a crash.
+	try {
+		if (realpathSync(buildRoot) === realpathSync(join(root, "bin"))) return;
+	} catch {
+		// dest does not exist yet (or vanished) — fall through to the normal copy
+	}
+	cpSync(buildRoot, join(root, "bin"), { recursive: true });
+	// Content-asset templates resolve relative to the running build
+	// (<buildRoot>/harnesses/x.js → ../../assets = <buildRoot>/../assets). Mirror
+	// that layout next to the installed bin so re-running init from the
+	// INSTALLED CLI can still render the templates.
+	const assetsDir = join(buildRoot, "..", "assets");
+	const assetsDest = join(root, "assets");
+	let sameAssets = false;
+	try { sameAssets = realpathSync(assetsDir) === realpathSync(assetsDest); } catch { /* missing → copy */ }
+	if (existsSync(assetsDir) && !sameAssets) cpSync(assetsDir, assetsDest, { recursive: true });
+}
+
+function unknownHarnessError(list: string[]): string | null {
+	const unknown = list.filter((n) => !ADAPTERS.some((a) => a.name === n));
+	return unknown.length > 0
+		? `unknown harness(es): ${unknown.join(", ")} — known: ${ADAPTERS.map((a) => a.name).join(", ")}`
+		: null;
+}
+
+async function resolveHarnesses(opts: { harnesses?: string[]; yes?: boolean }): Promise<string[] | string> {
+	if (opts.harnesses?.length) {
+		const bad = unknownHarnessError(opts.harnesses);
+		if (bad) return bad;
+		return opts.harnesses;
+	}
+	const detected = ADAPTERS.filter((a) => a.detect());
+	if (opts.yes) return detected.map((a) => a.name);
+	// Interactive pick over the detected harnesses (y/n per harness).
+	const names: string[] = [];
+	const rl = createInterface({ input: process.stdin, output: process.stdout });
+	try {
+		for (const a of detected) {
+			const answer = (await rl.question(`install agent-memory for ${a.name}? [y/N] `)).trim().toLowerCase();
+			if (answer === "y" || answer === "yes") names.push(a.name);
+		}
+	} finally {
+		rl.close();
+	}
+	return names;
+}
+
+/**
+ * Print-mode harness resolution: the flag when given, else EVERY detected
+ * harness — no interactive prompts (print must work on non-TTY stdin, where
+ * prompting silently selects nothing).
+ */
+function resolveHarnessesForPrint(harnesses?: string[]): string[] | string {
+	if (harnesses?.length) {
+		const bad = unknownHarnessError(harnesses);
+		if (bad) return bad;
+		return harnesses;
+	}
+	return ADAPTERS.filter((a) => a.detect()).map((a) => a.name);
+}
+
+/** What migrateLegacyHomes WOULD do — reported, never performed (print mode). */
+function previewLegacyHomes(): void {
+	const plan = planLegacyMigrations();
+	for (const m of plan.moves) console.log(`would move ${m.from} → ${m.to}`);
+	for (const c of plan.conflicts) console.log(`would NOT move ${c.from} — target already exists: ${c.to} (resolve manually)`);
+}
+
+/** Emit what install WOULD wire — no writes, no side effects. */
+function printPlan(names: string[], root: string): void {
+	const m = markers(MARKER_TAG, "html");
+	// Single source of truth for the claude-code command: the same
+	// commandString() the installer wires (env-baked, node-binary-baked, quoted).
+	const sessionStart = claudeCode.commandString(root);
+	for (const name of names) {
+		console.log(`\n== ${name} ==`);
+		if (name === "claude-code") {
+			console.log(`~/.claude/settings.json — add one SessionStart hook group:`);
+			console.log(JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: sessionStart }] }] } }, null, 2));
+			console.log(`create ~/.claude/commands/memory-audit.md — /memory-audit running: "${nodeBin()}" "${join(root, "bin", "cli.js")}" audit`);
+			console.log(`~/.claude/CLAUDE.md — upsert this marked block:`);
+			console.log(`${m.begin}\n${instructionText(root).trim()}\n${m.end}`);
+		} else if (name === "codex") {
+			console.log(`copy the hook wrapper → ${join(root, "bin", "session-start-codex.sh")} (chmod 755)`);
+			console.log(`~/.codex/hooks.json — add one SessionStart hook group (an old agent-memory block in config.toml is migrated off, foreign tables kept):`);
+			console.log(JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command: join(root, "bin", "session-start-codex.sh") }] }] } }, null, 2));
+			console.log(`~/.codex/AGENTS.md — upsert the shared-instruction block (same text as claude-code, wrapped in #-comment markers)`);
+			console.log(`~/.codex/prompts/memory.md — write the /memory audit prompt (calls: "${nodeBin()}" "${join(root, "bin", "cli.js")}" audit)`);
+			console.log(`after install: approve the session-start hook once via /hooks in the codex TUI (trust-gated)`);
+		} else if (name === "opencode") {
+			console.log(`copy the plugin → ~/.config/opencode/plugins/agent-memory.ts`);
+			console.log(`(the plugin registers the memory tools and injects the session-start memory context via the agent-memory CLI at ${join(root, "bin", "cli.js")})`);
+		} else if (name === "antigravity") {
+			console.log(`~/.gemini/config/hooks.json — upsert the "agent-memory" hook group (SessionStart, PreInvocation, PostToolUse on run_command, Stop):`);
+			console.log(JSON.stringify({ "agent-memory": antigravity.hookSpec(root) }, null, 2));
+			console.log(`create ~/.gemini/config/skills/agent-memory-audit/SKILL.md — audit skill running: "${nodeBin()}" "${join(root, "bin", "cli.js")}" audit`);
+			console.log(`~/.gemini/GEMINI.md — upsert the shared-instruction block (same text as claude-code, wrapped in HTML comment markers)`);
+		} else {
+			console.log(`(no print plan for ${name})`);
+		}
+	}
+}
+
+export interface InitOpts {
+	harnesses?: string[];
+	yes?: boolean;
+	print?: boolean;
+	adoptLegacy?: boolean;
+	bootstrap?: boolean;
+}
+
+export async function runInit(opts: InitOpts): Promise<number> {
+	const root = homeRoot();
+
+	// 0. Refuse shell/TOML-unsafe home roots: the root is baked into quoted
+	// shell command strings and TOML basic strings; $, backticks, double
+	// quotes, backslashes and control characters would break (or execute!) in the wired hooks.
+	if (/[$`"\\\x00-\x1f\x7f]/.test(root)) {
+		console.error(
+			`AGENT_MEMORY_HOME contains shell/TOML-unsafe characters ($, backtick, double quote, backslash, or control character): ${root} — refusing to install. Choose a plain path.`,
+		);
+		return 2;
+	}
+
+	// 1. A corrupt manifest aborts BEFORE any side effect — an aborted init
+	// must not leave half-applied migrations behind.
+	const manifestState = loadManifestChecked(root);
+	if (manifestState.status === "corrupt") {
+		console.error(`manifest at ${manifestPath(root)} is corrupt — repair or delete it, then re-run init`);
+		return 1;
+	}
+
+	// 2. Print mode: report what install WOULD do — write NOTHING (no
+	// migration, no bin copy, no manifest) and resolve harnesses without
+	// prompts.
+	if (opts.print) {
+		previewLegacyHomes();
+		const resolved = resolveHarnessesForPrint(opts.harnesses);
+		if (typeof resolved === "string") {
+			console.error(resolved);
+			return 2;
+		}
+		printPlan(resolved, root);
+		return 0;
+	}
+
+	// 3. Adopt any legacy memory homes first, so install sees the final layout.
+	const mig = migrateLegacyHomes();
+	for (const m of mig.moved) console.log(`moved ${m.from} → ${m.to}`);
+	for (const e of mig.errors) console.error(e);
+	if (mig.errors.length > 0) return 1;
+
+	// 4. Resolve the harness list: flag > interactive pick over detected.
+	const resolved = await resolveHarnesses(opts);
+	if (typeof resolved === "string") {
+		console.error(resolved);
+		return 2;
+	}
+	const names = resolved;
+
+	if (names.length === 0) {
+		console.log("no harnesses selected — nothing to do");
+		return 0;
+	}
+
+	// 5. Ensure the cwd's memory home exists BEFORE wiring: the memory tool and
+	// capture/handoff guard on its existence — without it fresh installs no-op
+	// forever. Data, not wiring: deliberately NOT in the manifest (remove never
+	// touches memory homes).
+	const memoryHome = memoryHomeFor(process.cwd());
+	mkdirSync(memoryHome, { recursive: true });
+	console.log(`memory home for this project: ${memoryHome}`);
+	if (opts.bootstrap) {
+		const boot = bootstrapMemoryHome(memoryHome);
+		if (boot.created.length > 0) console.log(`bootstrapped: ${boot.created.join(", ")}`);
+	}
+
+	// 6. The bin copy FIRST (adapters wire hooks that point into <root>/bin).
+	copyBin(root);
+
+	// 7. Install per harness; any adapter failure aborts init loudly. (A failed
+	// adapter still persists its partial manifest record — see the adapters'
+	// withManifestRecord — so `remove` can revert a partially-completed install.)
+	for (const name of names) {
+		const a = ADAPTERS.find((x) => x.name === name)!;
+		try {
+			const r = a.install({ root, yes: opts.yes, adoptLegacy: opts.adoptLegacy });
+			for (const line of r.lines) console.log(`${name}: ${line}`);
+		} catch (err) {
+			console.error(`init failed while installing ${name}: ${(err as Error).message}`);
+			return 1;
+		}
+	}
+
+	// 8. Report. The manifest was saved by the adapters themselves. The codex
+	// trust reminder is printed by the codex adapter itself — not repeated here.
+	console.log(`agent-memory installed for: ${names.join(", ")} — home at ${root}`);
+	return 0;
+}
