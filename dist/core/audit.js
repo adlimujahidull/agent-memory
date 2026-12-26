@@ -1,0 +1,130 @@
+/**
+ * Pure audit logic for the memory-doctor extension. No pi imports — unit
+ * tested with `node --test extensions/memory/core.test.ts`.
+ *
+ * Health model (from memory-hygiene.md + the 2026-09-14 consolidation):
+ *  - every topic file has frontmatter with metadata.modified (ISO date)
+ *  - stale: NOW.md older than 7 days, type/project older than 14, else 30
+ *  - MEMORY.md must index every topic file and vice versa (the index and
+ *    NOW.md themselves are exempt)
+ */
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+const FRONTMATTER = /^---\n([\s\S]*?)\n---/;
+const MODIFIED = /^\s*modified:\s*(\S+)\s*$/m;
+/** A MEMORY.md index POINTER: a markdown link like `- [Title](file.md) — ...`. */
+const INDEX_ENTRY = /\]\(([\w.-]+\.md)\)/g;
+const TYPE_TAG = /type\/(project|reference|feedback|user)/;
+/** The memory type from frontmatter tags (type/project|reference|feedback|user), or null. */
+export function parseType(content) {
+    const fm = content.match(FRONTMATTER);
+    if (!fm)
+        return null;
+    const m = fm[1].match(TYPE_TAG);
+    return m ? m[1] : null;
+}
+export function parseModified(content) {
+    const fm = content.match(FRONTMATTER);
+    if (!fm)
+        return null;
+    const m = fm[1].match(MODIFIED);
+    if (!m)
+        return null;
+    return /^\d{4}-\d{2}-\d{2}$/.test(m[1]) ? m[1] : null;
+}
+/** Whole days from `modified` to `today` (ISO dates). Negative = future. */
+export function ageDays(modified, today) {
+    const a = Date.parse(modified);
+    const b = Date.parse(today);
+    if (Number.isNaN(a) || Number.isNaN(b))
+        return null;
+    return Math.round((b - a) / 86_400_000);
+}
+/** Staleness threshold in days for a memory file. */
+export function staleThreshold(name, type) {
+    if (name === "NOW.md")
+        return 7;
+    return type === "project" ? 14 : 30;
+}
+/** Human-readable report (pi /memory command, memory-doctor CLI, opencode tool). */
+export function renderReport(dir, a, fileCount) {
+    const lines = [];
+    const problemFiles = a.report.filter((f) => f.issues.length > 0);
+    const stale = a.report.filter((f) => f.stale);
+    lines.push(`🧠 Memory (${dir}):`, `   ${fileCount} files · ${fileCount - problemFiles.length} healthy · ${stale.length} stale · ${a.indexProblems.length} index problems`);
+    const fmt = (f, prefix) => lines.push(`   ${prefix} ${f.name} — ${f.issues.join("; ")} (modified: ${f.modified ?? "?"})`);
+    for (const f of problemFiles)
+        fmt(f, f.stale ? "⏳" : "⚠️");
+    for (const p of a.indexProblems)
+        lines.push(`   ⚠️ index: ${p}`);
+    if (problemFiles.length === 0 && a.indexProblems.length === 0)
+        lines.push("   ✓ all healthy");
+    return lines.join("\n");
+}
+/**
+ * Audit a snapshot of the memory directory.
+ * @param files map of file name → full content (only .md files)
+ * @param indexContent full content of MEMORY.md ("" if missing)
+ * @param today ISO date, e.g. "2026-09-14"
+ */
+export function auditMemory(files, indexContent, today) {
+    const report = [];
+    const indexProblems = [];
+    const names = Object.keys(files).filter((n) => n.endsWith(".md"));
+    const indexed = new Set([...indexContent.matchAll(INDEX_ENTRY)].map((m) => m[1]));
+    for (const name of names) {
+        if (name === "MEMORY.md")
+            continue; // the index itself
+        const content = files[name];
+        const lines = content.split("\n").length;
+        const modified = parseModified(content);
+        const age = modified ? ageDays(modified, today) : null;
+        const issues = [];
+        if (name === "NOW.md" && !parseModified(content)) {
+            issues.push("NOW.md without frontmatter modified date");
+        }
+        else if (name !== "NOW.md" && !modified) {
+            issues.push("frontmatter metadata.modified missing or malformed");
+        }
+        if (modified !== null && age !== null && age < 0) {
+            issues.push(`modified date is in the future (${modified})`);
+        }
+        const threshold = staleThreshold(name, parseType(content));
+        const stale = age !== null && age > threshold;
+        if (stale && name !== "MEMORY.md") {
+            issues.push(`stale: not updated for ${age} days (threshold ${threshold})`);
+        }
+        // NOW.md is a digest, not an index topic: don't demand an entry.
+        if (name !== "NOW.md" && !indexed.has(name)) {
+            issues.push("not in MEMORY.md index");
+            indexProblems.push(`${name}: present on disk but not in index`);
+        }
+        report.push({ name, lines, modified, age, stale, issues });
+    }
+    for (const entry of indexed) {
+        if (entry === "NOW.md")
+            continue;
+        if (!files[entry])
+            indexProblems.push(`${entry}: indexed but missing on disk`);
+    }
+    return { report, indexProblems };
+}
+/** Audit every top-level .md file in a memory home (backup-* skipped); null when the dir is unreadable. */
+export function auditDir(dir) {
+    const files = {};
+    try {
+        for (const name of readdirSync(dir)) {
+            if (!name.endsWith(".md") || name.startsWith("backup-"))
+                continue;
+            try {
+                files[name] = readFileSync(join(dir, name), "utf-8");
+            }
+            catch { /* skip */ }
+        }
+    }
+    catch {
+        return null;
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    return { report: auditMemory(files, files["MEMORY.md"] ?? "", today), fileCount: Object.keys(files).length };
+}
