@@ -1,0 +1,30 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+## [0.2.0] — unreleased
+
+### Changed
+
+- **Rename: `harness-memory` → `agent-memory`** (matches the `~/.agent-memory` root and `AGENT_MEMORY_HOME` env var). Old `harness-memory` marked blocks (config.toml, CLAUDE.md/AGENTS.md) are auto-recognized for clean migration and uninstall; re-running `init` replaces them in place.
+- Distribution: `SKILL.md` setup skill + `npx github:plaah/agent-memory` / local `./install.sh` installation.
+- Engines relaxed to **Node >= 20**.
+- **Codex hook moved to `~/.codex/hooks.json`**; `config.toml` is no longer edited. Re-init migrates an old `# BEGIN agent-memory` config.toml block by removing only our `[[hooks.SessionStart]]` entry and the markers, keeping tables Codex wrote inside it (`[hooks.state]`, `[tui]`). The hook's trust key changes with its source file, so approve it once more via `/hooks`.
+
+### Added
+
+- **Failure-learning loop (phase 1)**: failure-shaped tool events are auto-captured to `memory/scratchpad/<session>.md` (deduped by normalized signature, secrets redacted, 14-day TTL); at session end a handoff is rendered to `memory/handoffs/<ts>.md` with unresolved failures + suggested next step, and the next session start surfaces a pointer when failures were left unresolved. `doctor` distills advisory "lesson candidates" (recurring signatures that later stopped, or repeat without a matching topic file). Coverage: pi (tool_result capture, session_shutdown handoff), Claude Code (PostToolUse `Bash` capture, SessionEnd handoff), opencode (tool.execute.after capture via text heuristic, living handoff on session.idle); Codex has no tool events — doctor distill only.
+- Atomic config writes; per-write manifest recording with rollback on partial failure.
+- `init --print` true dry-run (emits the plan, writes nothing).
+- SessionStart / hook safety guards (fail-open, isTTY stdin guard).
+- Baked node path in hook commands (nvm/asdf node works without the shell profile).
+- Instruction text now bakes the concrete memory root into each harness's config.
+- `doctor` reports pending legacy-home migrations without performing them (run `agent-memory migrate`) and no longer rotates the scratchpad; audit index-link matching tightened.
+- **Upgrading**: re-run `agent-memory init` after upgrading — it adds the PostToolUse/SessionEnd hooks and creates the project memory home.
+- Recall (phase 2): captured failures are matched against topic files; known fixes are injected at the moment of failure (pi notify, Claude Code PostToolUse context). Plus `agent-memory search`, scratchpad parse hardening, and codex kick-off pointer parity.
+
+## [0.1.0] — 2026-09-19
+
+- Initial release: shared per-project markdown memory home for pi, Claude Code, Codex, and opencode, with auto-wiring installer, migration, health audit, and reversible uninstall.
