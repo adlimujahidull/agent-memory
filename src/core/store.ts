@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { parseModified } from "./audit.ts";
 import { bootstrapMemoryHome } from "./bootstrap.ts";
@@ -89,6 +89,14 @@ export interface AppendMemoryOptions {
 	resolver?: StoreResolver | PathResolver;
 }
 
+export interface DeleteMemoryResult {
+	dir: string;
+	file: string;
+	scope: MemoryScope;
+	deleted: boolean;
+	indexUpdated: boolean;
+}
+
 const FRONTMATTER_BLOCK_RE = /^(---\r?\n)([\s\S]*?)(\r?\n---)/;
 const MODIFIED_LINE_RE = /^([ \t]*modified:[ \t]*).*$/m;
 const METADATA_HEADER_RE = /^([ \t]*)metadata:[ \t]*$/m;
@@ -113,6 +121,29 @@ export function assertSafeFilename(file: string): string {
 		throw new Error("Invalid filename: must end with .md.");
 	}
 	return file;
+}
+
+const READ_SUBDIRS = new Set(["handoffs", "scratchpad"]);
+
+/**
+ * Validate a safe read path inside a memory directory:
+ * bare `<file>.md`, `handoffs/<file>.md`, or `scratchpad/<file>.md`.
+ */
+export function assertSafeReadPath(file: string): string {
+	if (typeof file !== "string" || file.length === 0 || file.trim() !== file) {
+		throw new Error("Invalid read path: must be a non-empty .md path.");
+	}
+	if (file.includes("\\") || file.includes("..") || file.includes("\0") || file.startsWith("/") || /^[A-Za-z]:/.test(file)) {
+		throw new Error("Invalid read path (traversal or absolute path not allowed).");
+	}
+	const parts = file.split("/");
+	if (parts.length === 1) {
+		return assertSafeFilename(parts[0]);
+	}
+	if (parts.length === 2 && READ_SUBDIRS.has(parts[0])) {
+		return `${parts[0]}/${assertSafeFilename(parts[1])}`;
+	}
+	throw new Error("Invalid read path: expected a bare .md filename or handoffs/<file>.md / scratchpad/<file>.md.");
 }
 
 /** Resolve the target memory directory for a given scope. */
@@ -173,6 +204,25 @@ function upsertMemoryIndex(dir: string, file: string, indexLine: string): boolea
 			nextLines.push(trimmed);
 		}
 		const output = `${nextLines.join("\n")}\n`;
+		atomicWriteFileSync(indexPath, output);
+		return true;
+	});
+}
+
+function removeMemoryIndex(dir: string, file: string): boolean {
+	const indexPath = join(dir, "MEMORY.md");
+	if (!existsSync(indexPath)) return false;
+	return withFileLock(indexPath, () => {
+		const existing = readIfExists(indexPath);
+		if (existing === null) return false;
+		const needle = `](${file})`;
+		const lines = existing.split(/\r?\n/);
+		const nextLines = lines.filter((line) => !line.includes(needle));
+		if (nextLines.length === lines.length) return false;
+		while (nextLines.length > 0 && nextLines[nextLines.length - 1] === "") {
+			nextLines.pop();
+		}
+		const output = nextLines.length > 0 ? `${nextLines.join("\n")}\n` : "";
 		atomicWriteFileSync(indexPath, output);
 		return true;
 	});
@@ -293,10 +343,21 @@ export function listMemoryFiles(
 	return listMemoryFilesInDir(dir);
 }
 
-/** Read a memory file inside an already-resolved directory. */
+/** List `.md` filenames in `handoffs/` or `scratchpad/` (newest-first, fail-open returning `[]`). */
+export function listSubdirFiles(dir: string, sub: "handoffs" | "scratchpad"): string[] {
+	try {
+		return readdirSync(join(dir, sub))
+			.filter((n) => n.endsWith(".md"))
+			.sort((a, b) => b.localeCompare(a));
+	} catch {
+		return [];
+	}
+}
+
+/** Read a memory file (top-level, `handoffs/*.md`, or `scratchpad/*.md`) inside an already-resolved directory. */
 export function readMemoryFileInDir(dir: string, file: string): ReadMemoryResult | null {
-	const safe = assertSafeFilename(file);
-	const content = readIfExists(join(dir, safe));
+	const safe = assertSafeReadPath(file);
+	const content = readIfExists(join(dir, ...safe.split("/")));
 	if (content === null) return null;
 	return { dir, file: safe, content };
 }
@@ -308,7 +369,7 @@ export function readMemoryFile(
 	scope: MemoryScope = "project",
 	opts?: { resolver?: StoreResolver | PathResolver },
 ): ReadMemoryResult | null {
-	const safe = assertSafeFilename(file);
+	const safe = assertSafeReadPath(file);
 	const dir = resolveMemoryDir(cwd, scope, { create: false, resolver: opts?.resolver });
 	if (!dir) return null;
 	return readMemoryFileInDir(dir, safe);
@@ -436,4 +497,46 @@ export function appendMemoryFile(cwd: string, opts: AppendMemoryOptions): WriteM
 		throw new Error(`Unable to resolve memory directory for scope '${scope}'.`);
 	}
 	return appendMemoryFileInDir(dir, opts);
+}
+
+/** Delete a topic file inside an already-resolved directory and strip its pointer from MEMORY.md. */
+export function deleteMemoryFileInDir(
+	dir: string,
+	file: string,
+	scope: MemoryScope = "project",
+): DeleteMemoryResult {
+	const safe = assertSafeFilename(file);
+	if (safe === "MEMORY.md" || safe === "NOW.md") {
+		throw new Error(`Cannot delete protected memory file '${safe}'.`);
+	}
+	const filePath = join(dir, safe);
+	let deleted = false;
+	if (existsSync(filePath)) {
+		withFileLock(filePath, () => {
+			if (existsSync(filePath)) {
+				unlinkSync(filePath);
+				deleted = true;
+			}
+		});
+	}
+	const indexUpdated = removeMemoryIndex(dir, safe);
+	return { dir, file: safe, scope, deleted, indexUpdated };
+}
+
+/** Delete a topic file for a workspace + scope and remove its pointer from MEMORY.md. */
+export function deleteMemoryFile(
+	cwd: string,
+	file: string,
+	scope: MemoryScope = "project",
+	opts?: { resolver?: StoreResolver | PathResolver },
+): DeleteMemoryResult {
+	const safe = assertSafeFilename(file);
+	if (safe === "MEMORY.md" || safe === "NOW.md") {
+		throw new Error(`Cannot delete protected memory file '${safe}'.`);
+	}
+	const dir = resolveMemoryDir(cwd, scope, { create: false, resolver: opts?.resolver });
+	if (!dir) {
+		return { dir: "", file: safe, scope, deleted: false, indexUpdated: false };
+	}
+	return deleteMemoryFileInDir(dir, safe, scope);
 }

@@ -99,7 +99,11 @@ function pickSnippetLine(section: Section, terms: string[]): string {
 }
 
 /** Search topic files section-by-section with multi-term AND matching and relevance ranking. */
-export function searchTopics(memoryDir: string, query: string, opts?: { limit?: number }): SearchHit[] {
+export function searchTopics(
+	memoryDir: string,
+	query: string,
+	opts?: { limit?: number; includeInactive?: boolean },
+): SearchHit[] {
 	try {
 		const terms = [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))];
 		if (terms.length === 0) return [];
@@ -116,7 +120,7 @@ export function searchTopics(memoryDir: string, query: string, opts?: { limit?: 
 		for (const name of topicFiles(memoryDir)) {
 			try { files[name] = readFileSync(join(memoryDir, name), "utf-8"); } catch { continue; }
 		}
-		const inactive = inactiveTopics(files, today);
+		const inactive = opts?.includeInactive ? new Map<string, string>() : inactiveTopics(files, today);
 
 		for (const [name, text] of Object.entries(files)) {
 			if (inactive.has(name)) continue;
@@ -160,8 +164,14 @@ export function searchTopics(memoryDir: string, query: string, opts?: { limit?: 
 }
 
 /** Search across multiple memory directories in priority order, deduplicating and capping hits. */
-export function searchTopicsAcross(dirs: string[], query: string, opts?: { limit?: number }): SearchHit[] {
+export function searchTopicsAcross(
+	dirs: string[],
+	query: string,
+	opts?: { limit?: number; includeInactive?: boolean },
+): SearchHit[] {
 	const limit = Math.max(0, opts?.limit ?? DEFAULT_LIMIT);
 	if (limit === 0) return [];
-	return collectUniqueHits(dirs, limit, (d) => searchTopics(d, query, { limit }));
+	return collectUniqueHits(dirs, limit, (d) =>
+		searchTopics(d, query, { limit, includeInactive: opts?.includeInactive }),
+	);
 }
