@@ -9,7 +9,7 @@ import { nodeBin } from "./core/nodebin.ts";
 import { appendFailure, consumePendingRecall, markResolved, writePendingRecall } from "./core/scratchpad.ts";
 import { findRecallAcross, renderRecall } from "./core/recall.ts";
 import { searchTopicsAcross } from "./core/search.ts";
-import { readMemoryContext } from "./core/store.ts";
+import { appendMemoryFile, readMemoryContext, readMemoryFile, writeMemoryFile } from "./core/store.ts";
 import { normalizeSignature, redact } from "./core/classify.ts";
 import { writeHandoff } from "./core/handoff.ts";
 import { fromAntigravityPostToolUse, fromAntigravityStop, fromAntigravitySuccess, fromClaudePostToolUse, fromClaudeSessionEnd } from "./core/payloads.ts";
@@ -424,6 +424,42 @@ async function main(): Promise<number> {
 			// Text-only by design: status is the human one-liner.
 			return runStatus();
 		}
+		case "now": {
+			const text = args.filter((a) => !a.startsWith("--")).join(" ").trim();
+			if (!text) { console.error('usage: agent-memory now "<text>" [--cwd=<path>] [--replace] [--json]'); return 1; }
+			const cwdFlag = args.find((a) => a.startsWith("--cwd="))?.slice(6);
+			const cwd = cwdFlag ? resolve(cwdFlag) : process.cwd();
+			const r = args.includes("--replace")
+				? writeMemoryFile(cwd, {
+					file: "NOW.md",
+					content: `---\nname: NOW\ndescription: "Current project state digest"\ntags:\n  - type/project\nmetadata:\n  node_type: memory\n  type: project\n---\n\n# Current State\n\n${text}\n`,
+				})
+				: appendMemoryFile(cwd, { file: "NOW.md", content: `- ${text}\n` });
+			console.log(json ? JSON.stringify({ dir: r.dir, file: r.file, bytes: r.bytes, modifiedDate: r.modifiedDate }) : join(r.dir, r.file));
+			return 0;
+		}
+		case "remember": {
+			const [rawTopic, ...rest] = args.filter((a) => !a.startsWith("--"));
+			const text = rest.join(" ").trim();
+			const slug = rawTopic?.replace(/\.md$/i, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") ?? "";
+			if (!slug || !text) { console.error('usage: agent-memory remember <topic> "<text>" [--scope=project|global] [--cwd=<path>] [--json]'); return 1; }
+			const cwdFlag = args.find((a) => a.startsWith("--cwd="))?.slice(6);
+			const cwd = cwdFlag ? resolve(cwdFlag) : process.cwd();
+			const scope = args.find((a) => a.startsWith("--scope="))?.slice(8) === "global" ? "global" : "project";
+			const file = `${slug}.md`;
+			const title = slug.replace(/(^|-)([a-z0-9])/g, (_, s, c) => (s ? " " : "") + c.toUpperCase());
+			const hook = text.replace(/\s+/g, " ").slice(0, 80);
+			const r = readMemoryFile(cwd, file, scope)
+				? appendMemoryFile(cwd, { file, scope, content: `\n${text}\n` })
+				: writeMemoryFile(cwd, {
+					file,
+					scope,
+					content: `---\nname: ${slug}\ndescription: ${JSON.stringify(hook)}\ntags:\n  - type/reference\nmetadata:\n  node_type: memory\n  type: reference\n---\n\n# ${title}\n\n${text}\n`,
+					indexLine: `- [${title}](${file}) — ${hook}. Read when: working on ${title.toLowerCase()}.`,
+				});
+			console.log(json ? JSON.stringify({ dir: r.dir, file: r.file, bytes: r.bytes, modifiedDate: r.modifiedDate }) : join(r.dir, r.file));
+			return 0;
+		}
 		case "search": {
 			const query = args.filter((a) => !a.startsWith("--")).join(" ");
 			const dirs = memoryDirsFor(process.cwd());
@@ -477,6 +513,8 @@ async function main(): Promise<number> {
 				"  status      One-line health status",
 				"  audit       Run standalone markdown hygiene audit [memory-home] (--json)",
 				"  bootstrap   Scaffold MEMORY.md and NOW.md [cwd] (--json)",
+				"  now         Append or replace NOW.md digest <text> [--cwd=<path>] [--replace] [--json]",
+				"  remember    Save or append a topic note <topic> <text> [--scope=project|global] [--cwd=<path>] [--json]",
 				"  search      Multi-term AND search across project and global topics <terms>",
 				"  distill     Surface recurring failure signatures as topic stubs [cwd] (--json)",
 				"  mcp         Start stdio MCP server (--cwd=<path>, --print-config)",
