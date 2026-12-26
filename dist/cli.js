@@ -578,7 +578,7 @@ async function main() {
         }
         case "--version":
         case "-v": {
-            let version = "0.3.0";
+            let version = "0.4.0";
             try {
                 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf-8"));
                 if (pkg.version)

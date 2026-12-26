@@ -3,7 +3,7 @@ import { debugTrace } from "../core/debug.js";
 import { createPathResolver } from "../core/paths.js";
 import { formatError, formatResult, JSON_RPC_ERRORS, SUPPORTED_PROTOCOL_VERSION, } from "./protocol.js";
 import { handleToolCall, MCP_TOOLS } from "./tools.js";
-const DEFAULT_VERSION = "0.3.0";
+const DEFAULT_VERSION = "0.4.0";
 export function createMcpHandler(opts) {
     const defaultCwd = opts?.defaultCwd ?? process.cwd();
     const resolver = opts?.resolver ?? createPathResolver(30_000);

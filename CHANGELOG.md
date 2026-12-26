@@ -4,6 +4,15 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.4.0] — 2026-12-27
+
+### Added
+
+- **Supersession & expiry (`valid_until` / `supersedes`):** optional frontmatter fields let topics declare an expiry date or supersede older topics. `audit` flags expired and superseded topics, and `search` / `MEMORY.md` ranking automatically skip inactive topics.
+- **BM25-lite + recency search ranking:** `searchTopics` / `agent-memory search` now scores matching sections with BM25-lite term weighting plus a recency boost based on `metadata.modified`.
+- **`now` and `remember` CLI shortcuts:** quickly append or replace `NOW.md` (`agent-memory now <text> [--replace]`) and save or append a topic note with automatic `MEMORY.md` index upsert (`agent-memory remember <topic> <text> [--scope=project|global]`).
+- **Windows native support & CI matrix:** added `install.ps1`, Windows-safe path/ESM/file-locking handling across core and harnesses, and a Linux (`ubuntu-latest`) + Windows (`windows-latest`) GitHub Actions CI matrix.
+
 ## [0.3.0] — 2026-12-26
 
 ### Added
