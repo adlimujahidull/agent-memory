@@ -12,6 +12,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 const FRONTMATTER = /^---\n([\s\S]*?)\n---/;
 const MODIFIED = /^\s*modified:\s*(\S+)\s*$/m;
+const VALID_UNTIL = /^\s*valid_until:\s*["']?(\d{4}-\d{2}-\d{2})["']?\s*$/m;
 /** A MEMORY.md index POINTER: a markdown link like `- [Title](file.md) — ...`. */
 const INDEX_ENTRY = /\]\(([\w.-]+\.md)\)/g;
 const TYPE_TAG = /type\/(project|reference|feedback|user)/;
@@ -31,6 +32,41 @@ export function parseModified(content) {
     if (!m)
         return null;
     return /^\d{4}-\d{2}-\d{2}$/.test(m[1]) ? m[1] : null;
+}
+export function parseValidUntil(content) {
+    return content.match(FRONTMATTER)?.[1].match(VALID_UNTIL)?.[1] ?? null;
+}
+export function parseSupersedes(content) {
+    const fm = content.match(FRONTMATTER)?.[1];
+    const m = fm?.match(/^[ \t]*supersedes:[ \t]*(.*)$/m);
+    if (!fm || !m)
+        return [];
+    const inline = m[1].trim();
+    if (inline)
+        return inline.replace(/^\[|\]$/g, "").split(",").map((s) => s.trim().replace(/^["']|["']$/g, "")).filter(Boolean);
+    const out = [];
+    for (const line of fm.slice(m.index + m[0].length).split("\n").slice(1)) {
+        const item = line.match(/^[ \t]*-[ \t]+(.+?)\s*$/);
+        if (!item)
+            break;
+        out.push(item[1].replace(/^["']|["']$/g, ""));
+    }
+    return out;
+}
+export function inactiveTopics(files, today) {
+    const out = new Map();
+    for (const [name, content] of Object.entries(files)) {
+        const until = parseValidUntil(content);
+        if (until && until < today)
+            out.set(name, `expired (valid_until ${until})`);
+    }
+    for (const [name, content] of Object.entries(files)) {
+        for (const target of parseSupersedes(content)) {
+            if (target !== name && target in files && !out.has(target))
+                out.set(target, `superseded by ${name}`);
+        }
+    }
+    return out;
 }
 /** Whole days from `modified` to `today` (ISO dates). Negative = future. */
 export function ageDays(modified, today) {
@@ -72,6 +108,7 @@ export function auditMemory(files, indexContent, today) {
     const indexProblems = [];
     const names = Object.keys(files).filter((n) => n.endsWith(".md"));
     const indexed = new Set([...indexContent.matchAll(INDEX_ENTRY)].map((m) => m[1]));
+    const inactive = inactiveTopics(files, today);
     for (const name of names) {
         if (name === "MEMORY.md")
             continue; // the index itself
@@ -94,6 +131,9 @@ export function auditMemory(files, indexContent, today) {
         if (stale && name !== "MEMORY.md") {
             issues.push(`stale: not updated for ${age} days (threshold ${threshold})`);
         }
+        const inactiveReason = inactive.get(name);
+        if (inactiveReason)
+            issues.push(inactiveReason);
         // NOW.md is a digest, not an index topic: don't demand an entry.
         if (name !== "NOW.md" && !indexed.has(name)) {
             issues.push("not in MEMORY.md index");

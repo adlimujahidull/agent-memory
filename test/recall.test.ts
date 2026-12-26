@@ -136,3 +136,26 @@ test("isSignatureCovered matches fast-path, token-overlap, and rejects uncovered
 	equal(isSignatureCovered("failed", ["the build failed yesterday"]), false);
 	equal(isSignatureCovered("", topics), false);
 });
+
+test("findRecall skips expired and superseded topic files", () => {
+	const dir = mkdtempSync(join(tmpdir(), "am-recall-inactive-"));
+	writeFileSync(
+		join(dir, "expired.md"),
+		`---\nname: expired\nvalid_until: 2026-09-01\n---\n${SIG} — old temporary workaround\n`,
+		"utf-8",
+	);
+	writeFileSync(
+		join(dir, "old-fix.md"),
+		`---\nname: old-fix\n---\n${SIG} — outdated fix\n`,
+		"utf-8",
+	);
+	writeFileSync(
+		join(dir, "new-fix.md"),
+		`---\nname: new-fix\nvalid_until: 2026-12-31\nsupersedes:\n  - old-fix.md\n---\n${SIG} — current fix\n`,
+		"utf-8",
+	);
+	const hits = findRecall(dir, SIG, { today: "2026-09-14" });
+	equal(hits.length, 1);
+	equal(hits[0].file, "new-fix.md");
+	ok(hits[0].line.includes("current fix"));
+});
