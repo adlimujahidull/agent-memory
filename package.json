@@ -22,7 +22,21 @@
     "README.md",
     "SKILL.md"
   ],
-  "keywords": ["pi-package"],
+  "keywords": [
+    "pi-package",
+    "mcp",
+    "mcp-server",
+    "agent-memory",
+    "ai-agents",
+    "claude-code",
+    "codex",
+    "opencode",
+    "antigravity",
+    "persistent-memory",
+    "context-management",
+    "markdown",
+    "zero-dependencies"
+  ],
   "bin": { "agent-memory": "dist/cli.js" },
   "scripts": {
     "build": "tsc -p tsconfig.json",
