@@ -209,12 +209,28 @@ npx github:plaah/agent-memory#v0.5.0 remove --harnesses=codex  # un-wire just on
 
 `remove` reverts every wired hook, prompt, plugin, and instruction block while **keeping your memory files intact**. Pass `--purge-home` to also remove `~/.agent-memory/bin/` and temporary files (memory homes are still preserved). To delete everything including your notes: `rm -rf ~/.agent-memory` (and `pi remove agent-memory` if installed in pi).
 
+## Why Plain Markdown + MCP?
+
+| Capability | `agent-memory` | Vector DB / Cloud Memory | Manual `CLAUDE.md` / `AGENTS.md` |
+| --- | --- | --- | --- |
+| **Human-aligned & editable** | Plain Markdown (`NOW.md`, `MEMORY.md`, topics) — edit in any editor | Opaque embeddings / DB rows | Plain Markdown, manual upkeep |
+| **Shared across 5 agents** | Claude Code, Codex, opencode, Antigravity, pi (hooks + MCP `2025-06-18`) | Per-client SDK/MCP setup | Separate files per tool |
+| **Dependencies & infra** | Zero runtime dependencies, no DB, no daemon, no API keys | Vector store, embeddings model, or cloud account | None |
+| **Search & latency** | Sub-ms in-memory BM25-lite + recency cache (~0.2 ms / 50 topics), pure-JS git root (~0.06 ms) | Network / embedding / vector query latency | Manual grep or full-file load |
+| **Failure-learning** | Automatic failure capture, handoffs, recall on recurrence, dreaming consolidation (`lessons-learned.md`) | Usually manual or chat-summary only | Manual |
+| **Hygiene & context budget** | Strict `AGENT_MEMORY_MAX_CHARS` budget, `valid_until` / `supersedes`, `doctor` health audit | Varies; often grows unbounded | Grows unbounded until pruned by hand |
+| **Privacy** | 100% local on disk, zero network calls, automatic secret redaction | Often cloud-hosted or external embedding calls | Local |
+
 ## Known Limitations & FAQ
 
-- **Some custom model gateways hide `SessionStart` injection:** Automatic session-start context is delivered using `developer`-role messages. If a model or OpenAI-compatible gateway drops `developer`-role messages, the automatic digest won't appear — however, your agent still reads the memory instructions in `CLAUDE.md` / `AGENTS.md` and can read the memory files directly.
+- **How do I share memory between Claude Code, Codex, opencode, Antigravity, and pi?** Run `npx github:plaah/agent-memory#v0.5.0 init --harnesses=claude-code,codex,opencode,antigravity --yes --mcp` (and `pi install git:github.com/plaah/agent-memory@v0.5.0` for pi). Every harness is wired to the same `~/.agent-memory/projects/<slug>/memory` directory (canonicalized to the git repo root, including worktrees).
+- **Does `agent-memory` require a vector database, embeddings model, or cloud API key?** No. It has zero runtime dependencies and uses section-aware BM25-lite + recency ranking over plain local Markdown files.
+- **How does it stay aligned with my own working memory as the project evolves?** Every topic file is a short Markdown note you can read and edit directly. `NOW.md` tracks active state, `valid_until` / `supersedes` retire outdated decisions automatically, and `agent-memory doctor` flags stale or unindexed files.
+- **Does it work on Windows, macOS, and Linux?** Yes — both POSIX (`install.sh`) and native Windows (`install.ps1`, Windows-safe locking, path canonicalization, and CI matrix on `ubuntu-latest` + `windows-latest`) are supported.
+- **Some custom model gateways hide `SessionStart` injection:** Automatic session-start context is delivered using `developer`-role messages. If a model or OpenAI-compatible gateway drops `developer`-role messages, the automatic digest won't appear — however, your agent still reads the memory instructions in `CLAUDE.md` / `AGENTS.md` and can read the memory files directly (or via MCP `memory_context`).
 - **Duplicate instructions in opencode:** opencode reads `~/.claude/CLAUDE.md` by default, which can duplicate the memory policy if you also use Claude Code. Set `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1` in your shell to avoid duplication.
-- **Is my memory private?** Yes. Everything is plain local markdown under `~/.agent-memory`. The CLI and hooks make zero network calls, and secret patterns are redacted before writing to scratchpads or debug logs.
-- **Does it slow down session start?** Negligibly — it spawns one local Node process to read a few small markdown files, and always fails open (any error exits silently so your session never blocks).
+- **Is my memory private?** Yes. Everything is plain local markdown under `~/.agent-memory`. The CLI, MCP server, and hooks make zero network calls, and secret patterns are redacted before writing to scratchpads or debug logs.
+- **Does it slow down session start?** Negligibly — pure-JS git root resolution (~0.06 ms) and small local markdown reads, and hooks always fail open so your session never blocks.
 
 ## Development
 
