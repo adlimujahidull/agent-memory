@@ -6,7 +6,7 @@
   "description": "One shared markdown memory home for pi, Claude Code, Codex, opencode, and Antigravity — install, audit, and migrate wiring",
   "repository": {
     "type": "git",
-    "url": "https://github.com/plaah/agent-memory.git"
+    "url": "git+https://github.com/plaah/agent-memory.git"
   },
   "homepage": "https://github.com/plaah/agent-memory#readme",
   "bugs": {
@@ -27,14 +27,19 @@
     "pi-package",
     "mcp",
     "mcp-server",
+    "model-context-protocol",
     "agent-memory",
     "ai-agents",
+    "coding-agents",
+    "llm-memory",
     "claude-code",
     "codex",
     "opencode",
     "antigravity",
     "persistent-memory",
     "context-management",
+    "local-first",
+    "bm25",
     "markdown",
     "zero-dependencies"
   ],
