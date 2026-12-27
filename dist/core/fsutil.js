@@ -1,8 +1,24 @@
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fsyncSync, openSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-const LOCK_WAIT_MS = 5000;
-const LOCK_STALE_MS = 5000;
+const LOCK_WAIT_MS = 15_000;
+const LOCK_STALE_MS = 5_000;
 const SLEEP_CELL = new Int32Array(new SharedArrayBuffer(4));
+function unlinkWithRetry(p) {
+    for (let attempt = 0;; attempt++) {
+        try {
+            unlinkSync(p);
+            return;
+        }
+        catch (err) {
+            const code = err.code;
+            if (process.platform === "win32" && (code === "EPERM" || code === "EBUSY" || code === "EACCES") && attempt < 15) {
+                Atomics.wait(SLEEP_CELL, 0, 0, 5);
+                continue;
+            }
+            return; /* already reclaimed or missing */
+        }
+    }
+}
 /** Run fn holding <path>.lock; locks older than LOCK_STALE_MS are reclaimed from crashed holders. */
 export function withFileLock(path, fn) {
     const lock = `${path}.lock`;
@@ -33,10 +49,7 @@ export function withFileLock(path, fn) {
         return fn();
     }
     finally {
-        try {
-            unlinkSync(lock);
-        }
-        catch { /* already reclaimed */ }
+        unlinkWithRetry(lock);
     }
 }
 /**
@@ -68,8 +81,8 @@ export function atomicWriteFileSync(path, data) {
             }
             catch (err) {
                 const code = err.code;
-                if (process.platform === "win32" && (code === "EPERM" || code === "EBUSY" || code === "EACCES") && attempt < 20) {
-                    Atomics.wait(SLEEP_CELL, 0, 0, 5);
+                if (process.platform === "win32" && (code === "EPERM" || code === "EBUSY" || code === "EACCES") && attempt < 40) {
+                    Atomics.wait(SLEEP_CELL, 0, 0, 10);
                     continue;
                 }
                 throw err;
