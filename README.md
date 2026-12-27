@@ -37,6 +37,13 @@ npx @plaah/agent-memory init --harnesses=claude-code,codex,opencode,antigravity 
 npx @plaah/agent-memory doctor
 ```
 
+Or install globally so `agent-memory` shortcuts (`now`, `remember`, `search`, `doctor`, `mcp`) are available anywhere:
+
+```sh
+npm i -g @plaah/agent-memory
+agent-memory init --harnesses=claude-code,codex,opencode,antigravity --yes --mcp
+```
+
 *(You can also install directly from a GitHub release tag: `npx github:plaah/agent-memory#v0.5.0 init ...`)*
 
 > **Non-TTY note:** Always pass `--harnesses=...` and `--yes` in scripts or agent sessions; interactive prompts read EOF on non-TTY stdin.
