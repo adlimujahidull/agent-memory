@@ -312,6 +312,24 @@ test("codex: an agent-memory server the user added is left alone", (t) => {
 	}
 });
 
+test("codex: comments directly above our tables do not hide them", (t) => {
+	const box = codexBox(t);
+	for (const comment of ["# mine\n", "# a\n  # b\n#\n"]) {
+		const own = `${USER_TOML}\n${comment}[mcp_servers.agent-memory]\ncommand = "npx"\n`;
+		for (const text of [own, own.replace(/\n/g, "\r\n")]) {
+			box.write(text);
+			assert.ok(box.init().lines.some((l) => l.startsWith("warn:")));
+			assert.equal(box.read(), text); // no second table
+		}
+		const tools = `${comment}[mcp_servers.agent-memory.tools.memory_search]\napproval_mode = "approve"\n`;
+		box.write(USER_TOML);
+		box.init();
+		box.write(box.read() + tools);
+		box.remove();
+		assert.equal(box.read(), USER_TOML + comment); // only the user's comment is left
+	}
+});
+
 test("opencode: wireMcp, checkMcp, idempotency, preserve existing servers, and unwireMcp", (t) => {
 	const { home, root } = withFakeHome(t);
 	const cfgPath = join(home, ".config", "opencode", "opencode.json");
